@@ -1,8 +1,8 @@
 {
   "name": "reva-security",
-  "version": "2.0.0",
+  "version": "2.1.1",
   "private": true,
-  "description": "Reva Security — enterprise governance for every Claude Code tool call and prompt",
+  "description": "Reva Security \u2014 enterprise governance for every Claude Code tool call and prompt",
   "license": "Apache-2.0",
   "author": "Reva.AI",
   "homepage": "https://github.com/reva-ai/reva-claude-code-authorization#readme",

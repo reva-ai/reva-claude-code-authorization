@@ -6,7 +6,7 @@ import * as path from 'node:path';
 // and enforcement (mapping.ts). Before this module the two sides named the
 // same server differently and could never join: discovery ingested
 // "claude.ai Gmail" from ~/.claude.json's claudeAiMcpEverConnected, while
-// every actual tool call arrives as mcp__d521f7ee-ac86-4efe-a02a-2f155cd06858__
+// every actual tool call arrives as mcp__0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0__
 // <tool> and was recorded under that raw uuid. A Cedar policy written
 // against one could never match the other, and the MCPServer parent emitted
 // at invoke time referenced an entity discovery had never ingested.
@@ -33,7 +33,7 @@ import * as path from 'node:path';
 // carries the same uuid across different accounts on one machine, so
 // it's Anthropic's global connector id, not a per-install artifact: it's
 // opaque. Nobody writes or reads a governance policy against
-// d521f7ee-ac86-4efe-a02a-2f155cd06858, and it can't be reconciled against a
+// 0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0, and it can't be reconciled against a
 // connector directory. It's kept as an attribute for exactly that
 // cross-referencing, just not as the key.
 //
@@ -188,6 +188,23 @@ export function loadMcpServerIdentityCache(pluginDataDir?: string): Record<strin
   } catch {
     return {};
   }
+}
+
+// Has a discovery pass already recorded this server? The invoke-time trigger
+// (mcpIngestionTrigger.ts) asks this before spawning one: a server that is
+// already in the identity cache needs no pass of its own, and one that isn't
+// — a connector added mid-session — gets one at once.
+//
+// `name` is the id the mapping emits — a slug, or the lowercase uuid of a
+// connector discovery has not resolved. An app-provided server with no url is
+// recorded too (ingestMcpServers.ts passes the invoked name through), so it
+// triggers one pass, not one per minute for as long as it is used.
+//
+// This is a fact about this machine's own discovery, never about what any
+// store holds, so it cannot go stale when the auth token or store changes.
+// Own-property check: a server named "constructor" must not read as cached.
+export function isMcpServerIdentityCached(name: string, pluginDataDir?: string): boolean {
+  return Object.prototype.hasOwnProperty.call(loadMcpServerIdentityCache(pluginDataDir), name);
 }
 
 // A DiscoveredMcpServer, minimally — not importing the real type from

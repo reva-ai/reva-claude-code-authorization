@@ -257,11 +257,11 @@ test('Code, future IDE and unidentified hosts enforce Reva decisions outside git
       for (const status of [200, 403]) {
         await t.test(`${entrypoint ?? 'missing entrypoint'}: ${hook}, HTTP ${status}`, async () => {
           f.response.status = status;
-          const start = f.requests.filter((request) => request.url === '/pdp/ai/access/v1/ai/evaluation').length;
+          const start = f.requests.filter((request) => request.url === '/pdp/ai/access/ai/evaluation').length;
           const env = { ...f.env, CLAUDE_CODE_ENTRYPOINT: entrypoint, __CFBundleIdentifier: 'com.anthropic.claudefordesktop' };
           const result = await runProcess(hookPath(hook), env, f.input(hook));
           assertAuthorizationOutput(hook, result, status === 200);
-          assert.equal(f.requests.filter((request) => request.url === '/pdp/ai/access/v1/ai/evaluation').length, start + 1);
+          assert.equal(f.requests.filter((request) => request.url === '/pdp/ai/access/ai/evaluation').length, start + 1);
         });
       }
     }
@@ -291,7 +291,7 @@ test('new or unknown Code tools cannot evade governance through a tool-name allo
     const result = await runProcess(hookPath(hook), { ...f.env, CLAUDE_CODE_ENTRYPOINT: 'cli' }, f.input(hook, 'FutureCodeTool'));
     assertAuthorizationOutput(hook, result, false);
   }
-  assert.equal(f.requests.filter((request) => request.url === '/pdp/ai/access/v1/ai/evaluation').length, 2);
+  assert.equal(f.requests.filter((request) => request.url === '/pdp/ai/access/ai/evaluation').length, 2);
 });
 
 test('explicit Code or unknown entrypoints remain governed despite an inherited Cowork marker', async (t) => {
@@ -306,7 +306,7 @@ test('explicit Code or unknown entrypoints remain governed despite an inherited 
       evaluations += 1;
     }
   }
-  assert.equal(f.requests.filter((request) => request.url === '/pdp/ai/access/v1/ai/evaluation').length, evaluations);
+  assert.equal(f.requests.filter((request) => request.url === '/pdp/ai/access/ai/evaluation').length, evaluations);
 });
 
 test('the submitted prompt reaches Reva but is never written anywhere on the machine', async (t) => {
@@ -319,7 +319,7 @@ test('the submitted prompt reaches Reva but is never written anywhere on the mac
     assertAuthorizationOutput(hook, await runProcess(hookPath(hook), env, payload), true);
   }
 
-  const evaluations = f.requests.filter((request) => request.url === '/pdp/ai/access/v1/ai/evaluation');
+  const evaluations = f.requests.filter((request) => request.url === '/pdp/ai/access/ai/evaluation');
   assert.ok(
     evaluations.some((request) => request.body.includes(marker)),
     'the prompt is sent to Reva as the invokeAgent userQuery',

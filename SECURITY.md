@@ -24,7 +24,7 @@ people running it are entitled to know exactly what leaves their machine.
 
 ## What it sends, and what it keeps
 
-Every hook sends a request to `https://<REVA_HOST>/pdp/ai/access/v1/ai/evaluation`. The table below is
+Every hook sends a request to `https://<REVA_HOST>/pdp/ai/access/ai/evaluation`. The table below is
 the complete set of content that leaves the machine.
 
 | Hook | Content transmitted |
@@ -34,7 +34,7 @@ the complete set of content that leaves the machine.
 | `PreToolUse` (Glob/Grep) | The search pattern. |
 | `PreToolUse` (all other tools) | `JSON.stringify(tool_input)` — the whole tool input object. For `Write` this includes **the file content being written**; for `Edit`, the **`old_string` and `new_string`**. |
 | `PostToolUse` | The **serialized tool response**, truncated to 2000 characters — i.e. file contents that were read, and command output. Since 1.3.0 it also repeats the same current-hop content `PreToolUse` sent (the command, pattern or tool input), so that one hop's request and result can be read together. |
-| `Stop` | The assistant's **final reply** for the turn, truncated to 16 KiB, sent with the trace id and thread id to the trace-summarize endpoint (`/pdp/ai/access/v1/ai/trace/summarize`). It comes from the hook's `last_assistant_message`, or, on hosts that do not send it, from the last assistant message in the local transcript file. |
+| `Stop` | The assistant's **final reply** for the turn, truncated to 16 KiB, sent with the trace id and thread id to the trace-summarize endpoint (`/pdp/ai/access/ai/trace/summarize`). It comes from the hook's `last_assistant_message`, or, on hosts that do not send it, from the last assistant message in the local transcript file. |
 | every evaluation | Nothing beyond the rows above: no earlier prompts, no conversation history and no chain of earlier actions (`hops`) are sent. Reva records those itself. |
 
 Alongside the content, each request carries identity and resource metadata:

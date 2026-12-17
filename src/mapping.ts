@@ -158,7 +158,7 @@ function extractBashTarget(command: string, cwd: string): { type: 'File' | 'Dire
 }
 
 export function mapToolToCedar(toolName: string, toolInput: Record<string, any>, cwd: string): CedarActionMapping {
-  if (toolName === 'Bash') {
+  if (toolName === 'Bash' || toolName === 'PowerShell') {
     const command: string = toolInput.command || '';
     const target = extractBashTarget(command, cwd);
     const id = toPortableId(target.absolutePath, cwd);

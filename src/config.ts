@@ -3,13 +3,13 @@ import { resolveAgentId } from './deviceId';
 import { RevaConfig } from './types';
 
 const DEFAULT_TIMEOUT_MS = 25000;
-// Always the gateway aliases (/pdp/ai/access/v1/ai/*, /ingestion/v2). Local or remote,
+// Always the gateway aliases (/pdp/ai/access/ai/*, /ingestion/v2). Local or remote,
 // REVA_HOST should point at the API gateway (api.reva.ai or a local
 // gateway) — not a backend service directly. The gateway rewrites these to
 // the evaluation/ingestion backends.
-const RTG_PATH = '/pdp/ai/access/v1/ai/evaluation';
+const RTG_PATH = '/pdp/ai/access/ai/evaluation';
 const PLUGIN_VERSION_PATH = '/pdp/ai/access/ai/plugin/version';
-const SUMMARIZE_PATH = '/pdp/ai/access/v1/ai/trace/summarize';
+const SUMMARIZE_PATH = '/pdp/ai/access/ai/trace/summarize';
 const INGESTION_PATH = '/ingestion/v2';
 
 //  REVA_HOST overrides this.

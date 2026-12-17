@@ -48,7 +48,7 @@ matching entity exists in your Reva tenant.
 `REVA_HOST` accepts a bare host (`api.example.reva.ai`) or one with a scheme, which is
 stripped. Trailing slashes are removed. Paths are fixed in code:
 
-- evaluation: `/pdp/ai/access/v1/ai/evaluation`
+- evaluation: `/pdp/ai/access/ai/evaluation`
 - ingestion: `/ingestion/v2`
 
 The scheme is **HTTPS for every host** except `localhost`, `127.0.0.1` and `[::1]`, which

@@ -187,7 +187,7 @@ function extractBashTarget(command, cwd) {
     return { type: 'Directory', absolutePath: cwd };
 }
 function mapToolToCedar(toolName, toolInput, cwd) {
-    if (toolName === 'Bash') {
+    if (toolName === 'Bash' || toolName === 'PowerShell') {
         const command = toolInput.command || '';
         const target = extractBashTarget(command, cwd);
         const id = toPortableId(target.absolutePath, cwd);

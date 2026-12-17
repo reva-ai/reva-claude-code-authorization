@@ -40,6 +40,7 @@ const node_child_process_1 = require("node:child_process");
 const path = __importStar(require("node:path"));
 const debug_1 = require("./debug");
 const ingestionClient_1 = require("./ingestionClient");
+const mcpServerIdentity_1 = require("./mcpServerIdentity");
 // Spawns ingestMcpServers.ts as a fully detached, unref'd child. Callers
 // (sessionStart.ts, unconditionally every session; authorizePrompt.ts, via
 // triggerMcpDiscoveryIfDue below) never wait on it, so however long
@@ -91,7 +92,7 @@ function triggerMcpDiscoveryIfDue(cwd, pluginDataDir, isDue = ingestionClient_1.
     spawnIngestion(cwd, pluginDataDir);
 }
 // Ingest-on-invoke: an MCP server whose tool is actually being called, but
-// which no discovery pass has ingested yet, gets one triggered immediately
+// which no discovery pass has recorded yet, gets one triggered immediately
 // rather than waiting for the next recheck.
 //
 // Its unique value is servers NO file source sees: the app-provided ones
@@ -104,16 +105,18 @@ function triggerMcpDiscoveryIfDue(cwd, pluginDataDir, isDue = ingestionClient_1.
 // and it is ingested directly: re-running discovery alone would find exactly
 // nothing new for precisely those servers.
 //
-// Called from the PreToolUse path, so the ordering matters: the known-name
-// check runs first and costs one cached read, the spawn is detached and
-// never awaited, and the whole thing is wrapped by its caller. Nothing here
-// may block or fail an authorization decision.
-function triggerMcpIngestionForInvokedServer(serverName, cwd, pluginDataDir, isKnown = ingestionClient_1.isMcpServerKnown, isDue = ingestionClient_1.isMcpInvokeIngestDue, recordTriggered = ingestionClient_1.recordMcpInvokeIngestTriggered, spawnIngestion = spawnMcpIngestion) {
+// Called from the PreToolUse path, so the ordering matters: the "already
+// recorded" check runs first and costs one small local read, the spawn is
+// detached and never awaited, and the whole thing is wrapped by its caller.
+// Nothing here may block or fail an authorization decision.
+function triggerMcpIngestionForInvokedServer(serverName, cwd, pluginDataDir, isKnown = mcpServerIdentity_1.isMcpServerIdentityCached, isDue = ingestionClient_1.isMcpInvokeIngestDue, recordTriggered = ingestionClient_1.recordMcpInvokeIngestTriggered, spawnIngestion = spawnMcpIngestion) {
     if (!serverName)
         return;
-    // Dedup only — "have we already ingested this name", NOT "is it
-    // discoverable". The name is handed to the child below and ingested on its
+    // Dedup only — "has a pass already recorded this name", NOT "is it
+    // discoverable". The name is handed to the child below and recorded on its
     // own merit, so a server that no config file mentions still gets recorded.
+    // Deliberately not "is it ingested into Reva": that is read live by the
+    // pass itself, and a local answer to it would go stale on a store change.
     if (isKnown(serverName, pluginDataDir))
         return;
     if (!isDue(pluginDataDir))

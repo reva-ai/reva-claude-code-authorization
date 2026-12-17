@@ -34,10 +34,11 @@ async function main() {
     // Claude_Browser, claude-in-chrome, the iOS simulator — or a plugin's own
     // bundled server. Those exist only as evidence in a tool name. These never
     // have a url, though, and ingestDiscoveredMcpServers() now ignores any
-    // entry without one entirely (see its own comment) — so in practice this
-    // addition no longer changes what gets ingested. It is kept anyway,
-    // harmlessly: it still reaches the identity cache below with no url,
-    // which is the same answer a cache miss would already give.
+    // entry without one entirely (see its own comment) — so this addition no
+    // longer changes what gets ingested. It still matters for the identity
+    // cache below: recording the name there, with no url (the same answer a
+    // cache miss would give), is what tells the invoke-time trigger a pass has
+    // already seen this server, so it stops spawning one per minute of use.
     const invoked = process.env.REVA_INVOKED_MCP_SERVER?.trim();
     const discovered = (0, mcpDiscovery_1.discoverMcpServers)(cwd);
     const withInvoked = !invoked || discovered.some((entry) => entry.name === invoked)
@@ -72,11 +73,11 @@ async function main() {
             (0, debug_1.debugLog)('ingestMcpServers: skipped — could not resolve MCPServer entity type id');
         }
         else {
-            // userEntityTypeId/userEmail are passed through so every genuinely
-            // new server name also gets PATCH-ADDed onto the User entity as
-            // registeredMcpServers — undefined userEntityTypeId (couldn't be
-            // resolved above) just skips that PATCH, still ingests the MCPServer
-            // entities themselves.
+            // userEntityTypeId/userEmail are passed through so the pass can read
+            // the User's registeredMcpServers from Reva, and PATCH-ADD every
+            // server missing from it — undefined userEntityTypeId (couldn't be
+            // resolved above) skips the User side entirely, still ingests the
+            // MCPServer entities themselves.
             await (0, ingestionClient_1.ingestDiscoveredMcpServers)(cfg, mcpServerEntityTypeId, cwd, pluginDataDir, userEntityTypeId, userEmail, discover).catch((err) => (0, debug_1.debugLog)(`ingestMcpServers: ingest discovered MCP servers failed — ${err}`));
         }
     }

@@ -4,10 +4,10 @@ import { debugLog } from './debug';
 import {
   isMcpDiscoveryDue,
   isMcpInvokeIngestDue,
-  isMcpServerKnown,
   recordMcpDiscoveryTriggered,
   recordMcpInvokeIngestTriggered,
 } from './ingestionClient';
+import { isMcpServerIdentityCached } from './mcpServerIdentity';
 
 // Spawns ingestMcpServers.ts as a fully detached, unref'd child. Callers
 // (sessionStart.ts, unconditionally every session; authorizePrompt.ts, via
@@ -66,7 +66,7 @@ export function triggerMcpDiscoveryIfDue(
 }
 
 // Ingest-on-invoke: an MCP server whose tool is actually being called, but
-// which no discovery pass has ingested yet, gets one triggered immediately
+// which no discovery pass has recorded yet, gets one triggered immediately
 // rather than waiting for the next recheck.
 //
 // Its unique value is servers NO file source sees: the app-provided ones
@@ -79,23 +79,25 @@ export function triggerMcpDiscoveryIfDue(
 // and it is ingested directly: re-running discovery alone would find exactly
 // nothing new for precisely those servers.
 //
-// Called from the PreToolUse path, so the ordering matters: the known-name
-// check runs first and costs one cached read, the spawn is detached and
-// never awaited, and the whole thing is wrapped by its caller. Nothing here
-// may block or fail an authorization decision.
+// Called from the PreToolUse path, so the ordering matters: the "already
+// recorded" check runs first and costs one small local read, the spawn is
+// detached and never awaited, and the whole thing is wrapped by its caller.
+// Nothing here may block or fail an authorization decision.
 export function triggerMcpIngestionForInvokedServer(
   serverName: string,
   cwd: string,
   pluginDataDir?: string,
-  isKnown: (name: string, pluginDataDir?: string) => boolean = isMcpServerKnown,
+  isKnown: (name: string, pluginDataDir?: string) => boolean = isMcpServerIdentityCached,
   isDue: (pluginDataDir?: string) => boolean = isMcpInvokeIngestDue,
   recordTriggered: (pluginDataDir?: string) => void = recordMcpInvokeIngestTriggered,
   spawnIngestion: (cwd: string, pluginDataDir?: string, invokedServer?: string) => void = spawnMcpIngestion,
 ): void {
   if (!serverName) return;
-  // Dedup only — "have we already ingested this name", NOT "is it
-  // discoverable". The name is handed to the child below and ingested on its
+  // Dedup only — "has a pass already recorded this name", NOT "is it
+  // discoverable". The name is handed to the child below and recorded on its
   // own merit, so a server that no config file mentions still gets recorded.
+  // Deliberately not "is it ingested into Reva": that is read live by the
+  // pass itself, and a local answer to it would go stale on a store change.
   if (isKnown(serverName, pluginDataDir)) return;
   if (!isDue(pluginDataDir)) return;
   recordTriggered(pluginDataDir);
