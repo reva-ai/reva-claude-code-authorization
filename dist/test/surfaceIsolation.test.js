@@ -283,11 +283,11 @@ function assertAuthorizationOutput(hook, result, allowed) {
             for (const status of [200, 403]) {
                 await t.test(`${entrypoint ?? 'missing entrypoint'}: ${hook}, HTTP ${status}`, async () => {
                     f.response.status = status;
-                    const start = f.requests.filter((request) => request.url === '/pdp/ai/access/v1/ai/evaluation').length;
+                    const start = f.requests.filter((request) => request.url === '/pdp/ai/access/ai/evaluation').length;
                     const env = { ...f.env, CLAUDE_CODE_ENTRYPOINT: entrypoint, __CFBundleIdentifier: 'com.anthropic.claudefordesktop' };
                     const result = await runProcess(hookPath(hook), env, f.input(hook));
                     assertAuthorizationOutput(hook, result, status === 200);
-                    strict_1.default.equal(f.requests.filter((request) => request.url === '/pdp/ai/access/v1/ai/evaluation').length, start + 1);
+                    strict_1.default.equal(f.requests.filter((request) => request.url === '/pdp/ai/access/ai/evaluation').length, start + 1);
                 });
             }
         }
@@ -316,7 +316,7 @@ function assertAuthorizationOutput(hook, result, allowed) {
         const result = await runProcess(hookPath(hook), { ...f.env, CLAUDE_CODE_ENTRYPOINT: 'cli' }, f.input(hook, 'FutureCodeTool'));
         assertAuthorizationOutput(hook, result, false);
     }
-    strict_1.default.equal(f.requests.filter((request) => request.url === '/pdp/ai/access/v1/ai/evaluation').length, 2);
+    strict_1.default.equal(f.requests.filter((request) => request.url === '/pdp/ai/access/ai/evaluation').length, 2);
 });
 (0, node_test_1.test)('explicit Code or unknown entrypoints remain governed despite an inherited Cowork marker', async (t) => {
     const f = await fixture(t);
@@ -331,7 +331,7 @@ function assertAuthorizationOutput(hook, result, allowed) {
             evaluations += 1;
         }
     }
-    strict_1.default.equal(f.requests.filter((request) => request.url === '/pdp/ai/access/v1/ai/evaluation').length, evaluations);
+    strict_1.default.equal(f.requests.filter((request) => request.url === '/pdp/ai/access/ai/evaluation').length, evaluations);
 });
 (0, node_test_1.test)('the submitted prompt reaches Reva but is never written anywhere on the machine', async (t) => {
     const f = await fixture(t);
@@ -342,7 +342,7 @@ function assertAuthorizationOutput(hook, result, allowed) {
         const payload = JSON.stringify({ ...JSON.parse(f.input(hook)), prompt: marker });
         assertAuthorizationOutput(hook, await runProcess(hookPath(hook), env, payload), true);
     }
-    const evaluations = f.requests.filter((request) => request.url === '/pdp/ai/access/v1/ai/evaluation');
+    const evaluations = f.requests.filter((request) => request.url === '/pdp/ai/access/ai/evaluation');
     strict_1.default.ok(evaluations.some((request) => request.body.includes(marker)), 'the prompt is sent to Reva as the invokeAgent userQuery');
     const turnFile = path.join(f.root, 'plugin-data', 'turns', `${SESSION_ID}.json`);
     strict_1.default.ok(fs.existsSync(turnFile), 'the turn cache was written, so the scan below is not vacuous');

@@ -64,7 +64,7 @@ import { readDesktopConnectors, slugifyMcpServerName } from './mcpServerIdentity
 export interface DiscoveredMcpServer {
   // The server's canonical id, matching what mapping.ts emits at invoke
   // time. For a claude.ai connector this is a slug derived from its display
-  // name ("claude.ai Gmail" and the uuid d521f7ee-… both land on "gmail");
+  // name ("claude.ai Gmail" and the uuid 0f1e2d3c-… both land on "gmail");
   // for everything else it is the configured key, verbatim.
   name: string;
   // Present for a remote/http server; absent for stdio/local-only, an

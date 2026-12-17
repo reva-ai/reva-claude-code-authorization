@@ -40,7 +40,6 @@ exports.ingestAgent = ingestAgent;
 exports.ingestDiscoveredMcpServers = ingestDiscoveredMcpServers;
 exports.isMcpDiscoveryDue = isMcpDiscoveryDue;
 exports.recordMcpDiscoveryTriggered = recordMcpDiscoveryTriggered;
-exports.isMcpServerKnown = isMcpServerKnown;
 exports.isMcpInvokeIngestDue = isMcpInvokeIngestDue;
 exports.recordMcpInvokeIngestTriggered = recordMcpInvokeIngestTriggered;
 const fs = __importStar(require("node:fs"));
@@ -103,28 +102,19 @@ function isEntityTypeNotFoundError(err) {
     return err instanceof Error && err.message.includes('Entity type not found');
 }
 // Clears the WHOLE local ingestion cache, not just the three entity-type
-// ids — this needs to be complete, not partial: after a migration the User
-// entity under the new entity-type id can hold only {active: true}, none of
-// registeredMachineIds/agents/registeredMcpServers, even though this
-// plugin's own knownMcpServerNames still lists several MCP servers as
-// already successfully ingested (under the now-dead ids).
-// A migration doesn't just reassign entity-type ids, it can leave the data
-// empty under the new ones — so knownMcpServerNames is equally stale, and
-// clearing only the ids would leave it permanently skipping servers that
-// actually need to be re-ingested from scratch, believing they're already
-// done. lastMcpDiscoveryTriggeredAt is cleared too, so the very next
+// ids. lastMcpDiscoveryTriggeredAt is cleared too, so the very next
 // UserPromptSubmit retries immediately rather than waiting out a throttle
 // window that's now meaningless. The next resolveEntityTypeIds call (next
 // session, or that next throttled recheck) then sees a fully empty cache
 // and starts over — this doesn't retry the failed call itself within the
 // same pass, but it stops the cache from being permanently stuck on dead
-// ids and phantom "already done" entries.
+// ids. (What has been ingested is never cached, so there is nothing else to
+// go stale: see IngestionCacheEntry.)
 function invalidateStaleIngestionCache(pluginDataDir) {
     saveIngestionCache({
         userEntityTypeId: undefined,
         agentEntityTypeId: undefined,
         mcpServerEntityTypeId: undefined,
-        knownMcpServerNames: undefined,
         lastMcpDiscoveryTriggeredAt: undefined,
         lastMcpInvokeIngestAt: undefined,
     }, pluginDataDir);
@@ -199,40 +189,11 @@ async function resolveEntityTypeIds(cfg, pluginDataDir, forceRefresh = false) {
             agentEntityTypeId: types.find((t) => t.name === 'Agent')?.id,
             mcpServerEntityTypeId: types.find((t) => t.name === 'MCPServer')?.id,
         };
-        // A freshly-fetched id that DIFFERS from the cached one is a
-        // server-side migration, observed directly instead of waited
-        // for. Everything derived from the old ids is now meaningless and has
-        // to go with them — above all knownMcpServerNames, which lists servers
-        // ingested into a store that no longer exists.
-        //
-        // This gap was created by the proactive force-refresh itself. The
-        // reactive half (withEntityTypeRetry -> invalidateStaleIngestionCache)
-        // clears the same state, but only when a call actually FAILS with
-        // "Entity type not found" — and once ids are refreshed every
-        // SessionStart that failure never happens, so the only path that
-        // cleared knownMcpServerNames stopped firing. After a
-        // migration the cache could hold the new userEntityTypeId and
-        // mcpServerEntityTypeId alongside every server name from the old
-        // store, so discovery would find N, subtract N "known", and make zero
-        // calls — permanently. registeredMachineIds and agents came back fine
-        // in the same sessions precisely because ingestUser/ingestAgent keep no
-        // local cache and re-check live every time.
-        //
-        // Guarded on the cached value being PRESENT, so a first-ever resolve
-        // (nothing cached yet) is not mistaken for a migration.
-        const migrated = [
-            ['userEntityTypeId', entry.userEntityTypeId],
-            ['agentEntityTypeId', entry.agentEntityTypeId],
-            ['mcpServerEntityTypeId', entry.mcpServerEntityTypeId],
-        ].filter(([field, fresh]) => cached?.[field] && fresh && cached[field] !== fresh);
-        if (migrated.length > 0) {
-            (0, debug_1.debugLog)(`resolveEntityTypeIds: entity-type ids changed (${migrated
-                .map(([field, fresh]) => `${field} ${cached?.[field]} -> ${fresh}`)
-                .join('; ')}) — clearing everything derived from the old store`);
-            entry.knownMcpServerNames = undefined;
-            entry.lastMcpDiscoveryTriggeredAt = undefined;
-            entry.lastMcpInvokeIngestAt = undefined;
-        }
+        // A freshly-fetched id that differs from the cached one is a server-side
+        // migration. Nothing else needs clearing when that happens: what has been
+        // ingested is never cached (ingestUser/ingestAgent re-check live every
+        // session, and so does ingestDiscoveredMcpServers), so the very next
+        // pass re-ingests into the new store on its own.
         saveIngestionCache(entry, pluginDataDir);
         return entry;
     }
@@ -284,29 +245,19 @@ async function addAttributeValue(cfg, entityTypeId, entityId, attribute) {
     const url = `${cfg.ingestionUrl}/entity/${encodeURIComponent(entityId)}?entityTypeId=${encodeURIComponent(entityTypeId)}`;
     await ingestionFetch(cfg, url, 'PATCH', { attributeValue: attribute, op: 'ADD', path: 'ATTRIBUTE' });
 }
-// Bulk counterpart of postEntity() above, for creating several DIFFERENT
-// entities (each with its own entityId) in a single request. Used by
-// ingestDiscoveredMcpServers() to create every newly-discovered remote
-// server's MCPServer entity in one call instead of one call per server.
-async function postEntitiesBulk(cfg, entityTypeId, entities) {
-    const url = `${cfg.ingestionUrl}/entity/bulk?entityTypeId=${encodeURIComponent(entityTypeId)}`;
-    const body = entities.map(({ entityId, attributes }) => ({ entityId, attributes, parents: [], children: [] }));
-    await ingestionFetch(cfg, url, 'POST', body);
-}
 // Shape:
 //   GET {ingestionUrl}/entity/{entityId}?entityTypeId={id}
 //   200 -> a full entity record (id/entityAttributes/createdOn/...) — exists
 //   404 or 400 -> not found (some backends return 400 rather than a clean
 //                 404 for an unresolvable entityId on this lookup)
-// Nothing in the 200 body is otherwise inspected — this only answers "does
-// this entity already exist," which ingestUser()/ingestAgent() both use to
-// decide whether to POST a new one. Generic over entity type/id — the
-// mechanics are identical for User and Agent, only which
+// Returns the record when found (an empty object if a 200's body isn't
+// JSON — it still exists), undefined when not. Generic over entity type/id —
+// the mechanics are identical for User, Agent and MCPServer, only which
 // entityTypeId/entityId gets passed differs. Any status/error other than a
 // clean 200/404/400 is a genuine failure, not a decision either way —
 // thrown, not swallowed here, so the caller can choose how to treat
 // "inconclusive".
-async function entityExists(cfg, entityTypeId, entityId) {
+async function fetchEntity(cfg, entityTypeId, entityId) {
     const url = `${cfg.ingestionUrl}/entity/${encodeURIComponent(entityId)}?entityTypeId=${encodeURIComponent(entityTypeId)}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), cfg.ingestionTimeoutMs);
@@ -323,16 +274,23 @@ async function entityExists(cfg, entityTypeId, entityId) {
         // lookup rather than a clean 404, and there's nothing else a 400 on a
         // plain GET-by-id could mean here (no request body to be malformed).
         if (res.status === 404 || res.status === 400)
-            return false;
+            return undefined;
         if (!res.ok) {
             const text = await res.text().catch(() => '');
             throw new Error(`ingestion GET entity returned HTTP ${res.status}: ${text.slice(0, 300)}`);
         }
-        return true;
+        const body = await res.json().catch(() => undefined);
+        return body && typeof body === 'object' ? body : {};
     }
     finally {
         clearTimeout(timer);
     }
+}
+// "Does this entity already exist" — what ingestUser()/ingestAgent() use to
+// decide whether to POST a new one. Same throw-on-inconclusive contract as
+// fetchEntity.
+async function entityExists(cfg, entityTypeId, entityId) {
+    return (await fetchEntity(cfg, entityTypeId, entityId)) !== undefined;
 }
 // "ClaudeCode" is a constant, not detected — this plugin only ever runs
 // inside Claude Code, loaded exclusively through Claude Code's own hook/
@@ -443,15 +401,23 @@ async function ingestAgent(cfg, agentEntityTypeId, agentId, userEmail, pluginDat
     }
 }
 // File-based discovery (mcpDiscovery.ts) replaces the old `claude mcp
-// list` shell-out — see that module's own comment for the five sources it
-// reads (including claude.ai account connectors, on a known lag, and
-// enabled built-in capabilities like desktop control) and the one
-// deliberate exclusion (plugin-bundled servers — a scope decision, not
-// a technical limit). Discovery itself is now just a handful of local file
-// reads, so unlike the old CLI-shell-out-and-health-check version, there's
+// list` shell-out — see that module's own comment for the sources it reads
+// (including claude.ai account connectors, on a known lag, and enabled
+// built-in capabilities like desktop control) and the one deliberate
+// exclusion (plugin-bundled servers — a scope decision, not a technical
+// limit). Discovery itself is just a handful of local file reads, so there's
 // no reason to throttle it — it runs on every SessionStart.
-// The "known names" cache below still exists, but purely to skip redundant
-// POSTs for servers already ingested, not to skip discovery itself.
+//
+// What this does NOT do is remember what it has already ingested. Each pass
+// asks Reva — GET the User, read its registeredMcpServers — and processes
+// only the servers missing from it. The store is the source of truth, so
+// nothing local can disagree with it: a new auth token pointing at a
+// different store, a wipe, a migration or a manual deletion all simply show
+// up as "not registered" and are re-ingested on the next pass. (A local
+// "already ingested" list is exactly what used to hide the older servers
+// after a token change: it kept vouching for a store the plugin was no
+// longer talking to.) A steady-state pass costs that one GET and sends
+// nothing.
 //
 // ONLY a server with a known url is ingested at all, period — not PATCHed
 // onto registeredMcpServers, not POSTed as a MCPServer entity. By design,
@@ -462,113 +428,57 @@ async function ingestAgent(cfg, agentEntityTypeId, agentId, userEmail, pluginDat
 // RTG must be able to name a real entity, with a real baseUrl, or this
 // plugin says nothing about it at all. The authorization side matches: a
 // tool call on one of these servers is never sent to RTG either (see
-// mapping.ts's skipReason and authorize.ts/authorizePost.ts). A no-url entry
-// costs nothing here either way — it's filtered out of newEntries below
-// before any network call would have been considered, so there's no need to
-// track it as "known" to avoid redundant work; it's simply never work.
+// mapping.ts's skipReason and authorize.ts/authorizePost.ts). Such an entry
+// is filtered out before any network call is considered.
 //
-// The entity side is one bulk POST (postEntitiesBulk) regardless of how
-// many servers were found; the registeredMcpServers side is one
-// single-entity PATCH per name, because the bulk PATCH silently collapses a
-// Set to a single value (see this file's top comment and the note at the
-// call site). Only a pass that actually discovered something new (with a
-// url) makes any call at all.
+// Per missing name, in this order: the MCPServer entity is created if it
+// does not exist (a GET, then a single POST), and only then is the name
+// PATCH-ADDed to registeredMcpServers — so "registered" always implies "the
+// entity exists". Not one bulk POST: entities are shared across a tenant, so
+// a second user's pass meets entities that already exist, and the bulk
+// endpoint is atomic — whether it tolerates a duplicate is unverified, and a
+// rejected batch would take the new servers down with it. Checking first
+// costs a GET only on a pass that actually registers something. The
+// registration is one single-entity PATCH per name, because the bulk PATCH
+// silently collapses a Set to a single value (see this file's top comment);
+// sequential, because the server side is a read-modify-write.
 //
-// Known-tracking: a name is marked known only once BOTH halves are
-// CONFIRMED settled — the registeredMcpServers PATCH (succeeded, or was
-// never attempted because the caller passed no userEntityTypeId/userEmail)
-// AND the MCPServer entity POST succeeded — never on an unconfirmed or
-// failed attempt. Marking known on a weaker signal is wrong in practice: a
-// single failed bulk PATCH or POST would permanently hide real gaps, since
-// the entry would be marked known anyway and never retried — connectors
-// silently absent from the User entity forever. Since the POST is one
-// atomic call for every entry in this
-// pass rather than one call per entry, a single failure (or a transient
-// blip) holds back known-marking for the whole batch, not just the one
-// entry that would have actually failed — an inherent consequence of the
-// bulk endpoint's own atomicity (see this file's top comment), not a choice
-// made here.
+// Failures are per name and need no bookkeeping: a name whose entity or
+// registration did not land is simply still missing from Reva, so the next
+// pass retries precisely it. An inconclusive read of the User (network
+// error, 5xx, timeout) ends the pass without sending anything — it does not
+// guess "nothing is registered" and resend everything.
 //
 // userEntityTypeId/userEmail are optional so a caller that only has
 // mcpServerEntityTypeId resolved can still ingest MCPServer entities
-// without the User-side PATCH.
+// without the User-side registration. With no User to read there is nothing
+// to diff against, so every discovered server's entity is checked each pass.
 async function ingestDiscoveredMcpServers(cfg, mcpServerEntityTypeId, cwd, pluginDataDir, userEntityTypeId, userEmail, discover = mcpDiscovery_1.discoverMcpServers) {
-    const cached = loadIngestionCache(pluginDataDir);
-    const known = new Set(cached?.knownMcpServerNames || []);
-    const newEntries = discover(cwd).filter((entry) => entry.url && !known.has(entry.name));
-    if (newEntries.length === 0)
+    const remoteEntries = discover(cwd).filter((entry) => entry.url);
+    if (remoteEntries.length === 0)
         return;
-    // Whether registeredMcpServers is settled for this pass: true if there
-    // was nothing to attempt at all (no userEntityTypeId/userEmail given —
-    // this caller never asked for the User-side PATCH), false the moment an
-    // attempt is actually made, flipped back to true only on confirmed
-    // success. This distinction matters: marking a stdio/connector entry
-    // known unconditionally, regardless of whether this PATCH actually
-    // succeeded, would mean a single failed PATCH (for any reason — a stale
-    // id that even the retry couldn't recover, a transient error) silently
-    // and permanently hides real gaps: entries marked known locally, never
-    // actually present in registeredMcpServers on the User entity, and never
-    // retried again.
-    // ONE SINGLE-ENTITY PATCH PER NAME — deliberately not the bulk endpoint.
-    // PATCH /entity/bulk does not honour op:"ADD" as a Set append: a single
-    // request carrying several ADD ops for registeredMcpServers returns 200
-    // and leaves the attribute holding exactly ONE value, as though each op
-    // overwrote the last. The single endpoint, PATCH /entity/{entityId},
-    // appends correctly — [google-calendar] + ADD gmail ->
-    // [google-calendar,gmail] — and it is the same call that accumulates
-    // registeredMachineIds across machines.
-    //
-    // Using the bulk call would also look like server flakiness: the
-    // attribute would appear to oscillate between different subsets of names
-    // as overlapping passes each clobbered it.
-    //
-    // Sequential, not concurrent: the server side is a read-modify-write, so
-    // firing these in parallel risks losing values the same way. N names is N
-    // small calls, and only on a pass that actually found something new — the
-    // common steady-state pass sends nothing at all.
-    //
-    // postEntitiesBulk below is NOT affected and stays bulk: creating distinct
-    // entities has no shared attribute to clobber, so every MCPServer entity
-    // is created correctly in one call.
-    const patchedOk = new Set();
-    const userPatchAttempted = Boolean(userEntityTypeId && userEmail);
+    let missing = remoteEntries;
     if (userEntityTypeId && userEmail) {
-        for (const entry of newEntries) {
-            try {
-                await withEntityTypeRetry(cfg, pluginDataDir, userEntityTypeId, 'userEntityTypeId', (id) => addAttributeValue(cfg, id, userEmail, { name: 'registeredMcpServers', value: entry.name }));
-                patchedOk.add(entry.name);
-            }
-            catch (err) {
-                (0, debug_1.debugLog)(`ingestDiscoveredMcpServers: PATCH registeredMcpServers failed for "${entry.name}" — ${err}`);
-            }
+        try {
+            // A User Reva does not know yet (not found) holds nothing registered.
+            const user = await fetchEntity(cfg, userEntityTypeId, userEmail);
+            const registered = registeredMcpServersFrom(user?.entityAttributes);
+            missing = remoteEntries.filter((entry) => !registered.has(entry.name));
+        }
+        catch (err) {
+            (0, debug_1.debugLog)(`ingestDiscoveredMcpServers: could not read the User from Reva — skipping this pass rather than guessing — ${err}`);
+            return;
         }
     }
-    // Per-NAME confirmation, rather than one flag covering the whole pass.
-    // With individual calls each name's outcome is known exactly, so one
-    // failure no longer holds back the seven that worked, and — the part that
-    // matters — a name whose PATCH failed is never marked known, so the next
-    // pass retries precisely it. When no PATCH was attempted at all (caller
-    // passed no userEntityTypeId/userEmail) there is genuinely nothing to
-    // confirm, which is a deliberate "nothing to do", not a failure.
-    const userSideSettled = (name) => !userPatchAttempted || patchedOk.has(name);
-    // Every entry in newEntries already has a url (filtered above), so all of
-    // them are remote entries now — kept as its own name/variable because the
-    // bulk POST below and its own known-marking are specifically about the
-    // MCPServer-entity half of ingestion, not the registeredMcpServers half
-    // just above.
-    const remoteEntries = newEntries;
-    if (remoteEntries.length > 0) {
+    for (const entry of missing) {
         try {
-            await withEntityTypeRetry(cfg, pluginDataDir, mcpServerEntityTypeId, 'mcpServerEntityTypeId', (id) => postEntitiesBulk(cfg, id, remoteEntries.map((entry) => ({
-                entityId: entry.name,
-                attributes: [
+            if (!(await entityExists(cfg, mcpServerEntityTypeId, entry.name))) {
+                await withEntityTypeRetry(cfg, pluginDataDir, mcpServerEntityTypeId, 'mcpServerEntityTypeId', (id) => postEntity(cfg, id, entry.name, [
                     // entityId is the slug; the human-readable name rides in the
-                    // description rather than in a displayName attribute of its
-                    // own. Deliberate: postEntitiesBulk is atomic, so a single
-                    // attribute the MCPServer schema doesn't declare
-                    // would fail the POST for every server in the batch, not just
-                    // one. description is known-good. If the schema does declare
-                    // displayName, promoting it is a one-line change.
+                    // description rather than in a displayName attribute of its own:
+                    // an attribute the MCPServer schema doesn't declare would fail
+                    // the POST. description is known-good. If the schema does
+                    // declare displayName, promoting it is a one-line change.
                     {
                         name: 'description',
                         value: entry.displayName ? `MCP server "${entry.displayName}" (${entry.name})` : `MCP server "${entry.name}"`,
@@ -576,25 +486,59 @@ async function ingestDiscoveredMcpServers(cfg, mcpServerEntityTypeId, cwd, plugi
                     { name: 'transport', value: 'http' },
                     { name: 'baseUrl', value: entry.url },
                     { name: 'connectionType', value: 'remote' },
-                ],
-            }))));
-            // Known only if BOTH halves landed: the entity POST above and this
-            // name's own registeredMcpServers PATCH. Marking on the POST alone
-            // would lose a failed PATCH forever — the same way the whole pass was
-            // lost before, one attribute deeper.
-            remoteEntries.filter((entry) => userSideSettled(entry.name)).forEach((entry) => known.add(entry.name));
+                ]));
+            }
+            if (userEntityTypeId && userEmail) {
+                await withEntityTypeRetry(cfg, pluginDataDir, userEntityTypeId, 'userEntityTypeId', (id) => addAttributeValue(cfg, id, userEmail, { name: 'registeredMcpServers', value: entry.name }));
+            }
         }
         catch (err) {
-            (0, debug_1.debugLog)(`ingestDiscoveredMcpServers: bulk ingest of ${remoteEntries.length} MCPServer entity(ies) failed — will retry next session — ${err}`);
+            (0, debug_1.debugLog)(`ingestDiscoveredMcpServers: "${entry.name}" did not fully land — still missing from Reva, retried next pass — ${err}`);
         }
     }
-    saveIngestionCache({ knownMcpServerNames: [...known] }, pluginDataDir);
+}
+// Reads registeredMcpServers out of a User's entityAttributes. How a Set
+// attribute is laid out in that array is not documented here — only scalar
+// attributes appear in any fixture — so every plausible layout is accepted:
+// one {name, value} entry per member, or one entry whose value is an array,
+// a comma-joined string, or a JSON array held in a string. If none is
+// recognised, every server just looks unregistered and is re-sent — a Set
+// ADD, so idempotent: a little wasteful, never wrong.
+function registeredMcpServersFrom(entityAttributes) {
+    const names = new Set();
+    if (!Array.isArray(entityAttributes))
+        return names;
+    for (const attribute of entityAttributes) {
+        if (attribute?.name !== 'registeredMcpServers')
+            continue;
+        for (const name of setMembers(attribute.value))
+            names.add(name);
+    }
+    return names;
+}
+function setMembers(value) {
+    if (Array.isArray(value))
+        return value.flatMap(setMembers);
+    if (typeof value !== 'string')
+        return [];
+    const text = value.trim();
+    if (text.startsWith('[')) {
+        try {
+            return setMembers(JSON.parse(text));
+        }
+        catch {
+            // not JSON after all — fall through and read it as a plain value
+        }
+    }
+    return text
+        .split(',')
+        .map((member) => member.trim())
+        .filter((member) => member.length > 0);
 }
 const MCP_DISCOVERY_RECHECK_INTERVAL_MS = 15 * 60 * 1000;
 // True once MCP_DISCOVERY_RECHECK_INTERVAL_MS has passed since the last
-// recorded trigger, or if there's never been one. Global per machine, same
-// scoping as knownMcpServerNames above — not scoped per project/cwd, so a
-// concurrent session's own recent trigger can push out a different
+// recorded trigger, or if there's never been one. Global per machine — not
+// scoped per project/cwd, so a concurrent session's own recent trigger can push out a different
 // project's recheck by a few minutes at worst. Same class of imprecision
 // this cache already accepts elsewhere ("harmless duplicate, not
 // corruption") — the alternative (a per-cwd keyed cache) is real added
@@ -607,15 +551,12 @@ function recordMcpDiscoveryTriggered(pluginDataDir) {
     saveIngestionCache({ lastMcpDiscoveryTriggeredAt: Date.now() }, pluginDataDir);
 }
 // Invoke-time ingestion (see authorize.ts). Short window, because this only
-// fires for a server that ISN'T already in knownMcpServerNames — the common
-// case costs one Set lookup and nothing else. The window exists purely so a
-// burst of calls to the same still-unknown server can't each spawn their own
-// overlapping child while the first one is still running.
+// fires for a server no discovery pass has recorded yet (see
+// mcpIngestionTrigger.ts) — the common case costs one lookup and nothing
+// else. The window exists purely so a burst of calls to the same
+// still-unknown server can't each spawn their own overlapping child while
+// the first one is still running.
 const MCP_INVOKE_INGEST_INTERVAL_MS = 60 * 1000;
-function isMcpServerKnown(name, pluginDataDir) {
-    const cached = loadIngestionCache(pluginDataDir);
-    return (cached?.knownMcpServerNames || []).includes(name);
-}
 function isMcpInvokeIngestDue(pluginDataDir) {
     const cached = loadIngestionCache(pluginDataDir);
     return Date.now() - (cached?.lastMcpInvokeIngestAt ?? 0) >= MCP_INVOKE_INGEST_INTERVAL_MS;

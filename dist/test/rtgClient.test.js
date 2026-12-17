@@ -54,7 +54,7 @@ async function withTempDir(fn) {
 const baseCfg = {
     rtgUrl: 'https://rtg.test/rtg/v2/ai/evaluation',
     pluginVersionUrl: 'https://rtg.test/pdp/ai/access/ai/plugin/version',
-    summarizeUrl: 'https://rtg.test/pdp/ai/access/v1/ai/trace/summarize',
+    summarizeUrl: 'https://rtg.test/pdp/ai/access/ai/trace/summarize',
     authorization: 'test-token',
     agentId: 'agent-a',
     timeoutMs: 1000,
@@ -121,6 +121,43 @@ async function withFetch(impl, fn) {
         const result = await (0, rtgClient_1.evaluate)(baseCfg, baseRequest, '00-x-y-01');
         strict_1.default.equal(result.decision, 'ask');
         strict_1.default.ok(result.reason);
+    });
+});
+(0, node_test_1.test)('200 with a non-empty context.obligations[] asks instead of allowing, using ask_details', async () => {
+    await withFetch((async () => new Response(JSON.stringify({
+        decision: true,
+        context: {
+            obligations: [
+                {
+                    id: 'urn:reva:obligation:approval',
+                    fulfillment: 'hitl-required',
+                    ask_details: "Refunds over $500 need a manager's approval",
+                    policies: [{ policy_id: 'p1', policy_name: 'Refund needs approval' }],
+                },
+            ],
+        },
+    }), { status: 200 })), async () => {
+        const result = await (0, rtgClient_1.evaluate)(baseCfg, baseRequest, '00-x-y-01');
+        strict_1.default.equal(result.decision, 'ask');
+        strict_1.default.equal(result.status, 200);
+        strict_1.default.equal(result.reason, "Refunds over $500 need a manager's approval");
+    });
+});
+(0, node_test_1.test)('200 with a non-empty context.obligations[] but no ask_details falls back to a default', async () => {
+    await withFetch((async () => new Response(JSON.stringify({
+        decision: true,
+        context: { obligations: [{ id: 'urn:reva:obligation:guardrail-approval', fulfillment: 'hitl-required' }] },
+    }), { status: 200 })), async () => {
+        const result = await (0, rtgClient_1.evaluate)(baseCfg, baseRequest, '00-x-y-01');
+        strict_1.default.equal(result.decision, 'ask');
+        strict_1.default.ok(result.reason);
+    });
+});
+(0, node_test_1.test)('200 with an empty context.obligations[] still allows', async () => {
+    await withFetch((async () => new Response(JSON.stringify({ decision: true, context: { obligations: [] } }), { status: 200 })), async () => {
+        const result = await (0, rtgClient_1.evaluate)(baseCfg, baseRequest, '00-x-y-01');
+        strict_1.default.equal(result.decision, 'allow');
+        strict_1.default.equal(result.status, 200);
     });
 });
 (0, node_test_1.test)('200 with a guardrails block but a different (or absent) outcome still allows', async () => {
@@ -313,14 +350,35 @@ async function withFetch(impl, fn) {
     strict_1.default.equal(headers?.['X-API-Origin-App'], 'CLAUDE_CODE');
     strict_1.default.equal(headers?.['X-Reva-Verification-Codes'], 'CODE_USER_SCOPE');
     strict_1.default.equal(headers?.Authorization, undefined);
-    strict_1.default.equal(body.transmission.promptKey, 'userQuery');
-    strict_1.default.equal('hops' in body.context, false);
-    strict_1.default.equal('conversation' in body.context, false);
-    strict_1.default.deepEqual(body.session, baseRequest.session);
-    strict_1.default.equal('messages' in body.session, false);
-    strict_1.default.equal('turn' in body.session, false);
+    // The Reva fields sit under rtg/a2a; the prompt and the principal are also at the root.
+    const a2a = body['rtg/a2a'];
+    strict_1.default.equal(a2a.transmission.promptKey, 'userQuery');
+    strict_1.default.equal(body.userQuery, baseRequest.transmission.userQuery);
+    strict_1.default.equal('hops' in a2a.context, false);
+    strict_1.default.equal('conversation' in a2a.context, false);
+    strict_1.default.deepEqual(a2a.session, baseRequest.session);
+    strict_1.default.equal(a2a.threadId, baseRequest.session.id);
+    strict_1.default.equal('messages' in a2a.session, false);
+    strict_1.default.equal('turn' in a2a.session, false);
     strict_1.default.equal('entities' in body, false);
+    strict_1.default.equal('entities' in a2a, false);
     strict_1.default.equal('hops' in body, false);
+    strict_1.default.equal('hops' in a2a, false);
+    // Nothing of the flat shape is left at the root except the principal, the prompt and the version.
+    strict_1.default.deepEqual(Object.keys(body).sort(), ['principal', 'pluginVersion', 'rtg/a2a', 'userQuery'].sort());
+});
+(0, node_test_1.test)('the principal is sent at the top level and under rtg/a2a', async () => {
+    let body;
+    await withFetch((async (_url, opts) => {
+        body = JSON.parse(opts.body);
+        return new Response(JSON.stringify({ decision: true }), { status: 200 });
+    }), async () => {
+        await (0, rtgClient_1.evaluate)(baseCfg, baseRequest, '00-x-y-01');
+    });
+    strict_1.default.deepEqual(body.principal, baseRequest.principal);
+    strict_1.default.deepEqual(body['rtg/a2a'].principal, baseRequest.principal);
+    strict_1.default.deepEqual(body['rtg/a2a'].subject, baseRequest.subject);
+    strict_1.default.equal(typeof body.principal.id, 'string');
 });
 (0, node_test_1.test)('401 latches THIS session: the next call in it skips the RTG entirely', async () => {
     await withTempDir(async (dir) => {

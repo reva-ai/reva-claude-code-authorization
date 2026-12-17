@@ -17,7 +17,7 @@ import { RevaConfig } from '../src/types';
 const baseCfg: RevaConfig = {
   rtgUrl: 'https://rtg.test/evaluate',
   pluginVersionUrl: 'https://rtg.test/pdp/ai/access/ai/plugin/version',
-  summarizeUrl: 'https://rtg.test/pdp/ai/access/v1/ai/trace/summarize',
+  summarizeUrl: 'https://rtg.test/pdp/ai/access/ai/trace/summarize',
   authorization: 'eval-token',
   agentId: 'aa-bb-cc-dd-ee-ff',
   timeoutMs: 1000,
@@ -291,7 +291,6 @@ test('ingestUser: a POST failing with "Entity type not found" resets the whole l
         userEntityTypeId: 'stale-user-id',
         agentEntityTypeId: 'stale-agent-id',
         mcpServerEntityTypeId: 'stale-mcp-id',
-        knownMcpServerNames: ['claude.ai Gmail'],
         lastMcpDiscoveryTriggeredAt: Date.now(),
       }),
       'utf8',
@@ -308,15 +307,13 @@ test('ingestUser: a POST failing with "Entity type not found" resets the whole l
       () => ingestUser(baseCfg, 'stale-user-id', 'alice@example.com', 'machine-123', 'agent-abc', dir),
     );
 
-    // A policy-store migration that reassigns entity-type
-    // ids can also leave the real entities empty under the new ones, so
-    // knownMcpServerNames is just as stale as the ids themselves — a
-    // server marked "known" here may not actually be registered anymore.
+    // The recheck throttle goes with the ids: the next UserPromptSubmit
+    // retries immediately instead of waiting out a window that is now
+    // meaningless.
     const cache = JSON.parse(fs.readFileSync(path.join(dir, 'entity-types', 'catalog.json'), 'utf8'));
     assert.equal(cache.userEntityTypeId, undefined);
     assert.equal(cache.agentEntityTypeId, undefined);
     assert.equal(cache.mcpServerEntityTypeId, undefined);
-    assert.equal(cache.knownMcpServerNames, undefined);
     assert.equal(cache.lastMcpDiscoveryTriggeredAt, undefined);
   });
 });
@@ -612,104 +609,344 @@ function discovering(entries: DiscoveredMcpServer[]): (cwd: string) => Discovere
   return () => entries;
 }
 
-test('ingestDiscoveredMcpServers ingests every newly-discovered remote server in one bulk POST, skips stdio (no url) entries', async () => {
+// --- MCP server ingestion: read what Reva holds, add what is missing --------
+//
+// ingestDiscoveredMcpServers keeps no local record of what it has ingested.
+// Every pass reads the User's registeredMcpServers from Reva and diffs the
+// discovered servers against it, so the store itself is the source of truth —
+// a new auth token, a new store, a wipe or a migration all heal on the next
+// pass with no special-casing. These tests drive it against fakeReva(), a
+// small in-memory stand-in for the ingestion API, and assert on what ends up
+// in the store and on the exact calls made.
+
+interface FakeRevaOptions {
+  // Names already on the User's registeredMcpServers. Default: none.
+  registered?: string[];
+  // Replaces how the User's attributes come back, to exercise other shapes the
+  // Set attribute might arrive in (or none at all). Wins over `registered`.
+  userEntityAttributes?: unknown;
+  // How GET /entity/<user> answers: 'missing' is a 404, 'down' a 500.
+  user?: 'present' | 'missing' | 'down';
+  // MCPServer entities that already exist — they are shared across a tenant.
+  entities?: string[];
+  failPostFor?: string[];
+  failPatchFor?: string[];
+}
+
+function fakeReva(options: FakeRevaOptions = {}) {
+  const registered = [...(options.registered ?? [])];
+  const entities = new Set(options.entities ?? []);
+  const failPostFor = new Set(options.failPostFor ?? []);
+  const failPatchFor = new Set(options.failPatchFor ?? []);
+  const calls: { method: string; url: string; body?: any }[] = [];
+  const trace: string[] = [];
+
+  const fetchImpl = (async (url: any, opts: any) => {
+    const method = methodOf(opts);
+    const parsed = new URL(String(url));
+    const body = opts?.body ? JSON.parse(opts.body) : undefined;
+    calls.push({ method, url: String(url), body });
+    const kind = parsed.searchParams.get('entityTypeId') === 'user-type-id' ? 'user' : 'mcp';
+    const entityId = decodeURIComponent(parsed.pathname.split('/').pop() ?? '');
+
+    if (method === 'GET') {
+      trace.push(`GET ${kind} ${entityId}`);
+      if (kind === 'user') {
+        if (options.user === 'missing') return new Response(undefined, { status: 404 });
+        if (options.user === 'down') return new Response('server error', { status: 500 });
+        const entityAttributes =
+          'userEntityAttributes' in options
+            ? options.userEntityAttributes
+            : registered.map((value) => ({ name: 'registeredMcpServers', value }));
+        return new Response(JSON.stringify({ id: entityId, entityAttributes }), { status: 200 });
+      }
+      return entities.has(entityId)
+        ? new Response(JSON.stringify({ id: entityId, entityAttributes: [] }), { status: 200 })
+        : new Response(undefined, { status: 404 });
+    }
+
+    if (method === 'POST') {
+      trace.push(`POST mcp ${body.entityId}`);
+      if (failPostFor.has(body.entityId)) return new Response('server error', { status: 500 });
+      entities.add(body.entityId);
+      return new Response(undefined, { status: 200 });
+    }
+
+    // PATCH — a registeredMcpServers ADD on the User.
+    const value = body.attributeValue.value;
+    trace.push(`PATCH user +${value}`);
+    if (failPatchFor.has(value)) return new Response('server error', { status: 500 });
+    if (!registered.includes(value)) registered.push(value);
+    return new Response(undefined, { status: 200 });
+  }) as any;
+
+  return { fetch: fetchImpl, calls, trace, entities, registered, failPostFor, failPatchFor };
+}
+
+const USER_GET = 'GET user alice@example.com';
+
+const remote = (name: string): DiscoveredMcpServer => ({ name, url: `https://${name}.example.com/mcp` });
+
+// One ingestion pass, called the way ingestMcpServers.ts calls it.
+function runPass(dir: string, entries: DiscoveredMcpServer[], withUser = true): Promise<void> {
+  return ingestDiscoveredMcpServers(
+    baseCfg,
+    'mcp-type-id',
+    dir,
+    dir,
+    withUser ? 'user-type-id' : undefined,
+    withUser ? 'alice@example.com' : undefined,
+    discovering(entries),
+  );
+}
+
+test('a new store holding none of them gets every discovered server — a stale local cache can no longer hide the older ones', async () => {
   await withTempDir(async (dir) => {
-    let body: any;
+    // What an older build left behind: a cache insisting server-a/b/c were
+    // already ingested.
+    fs.mkdirSync(path.join(dir, 'entity-types'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'entity-types', 'catalog.json'),
+      JSON.stringify({ knownMcpServerNames: ['server-a', 'server-b', 'server-c'] }),
+      'utf8',
+    );
+
+    // The store the current auth token points at has none of them.
+    const reva = fakeReva();
+    await withFetch(reva.fetch, () => runPass(dir, ['server-a', 'server-b', 'server-c', 'server-d'].map(remote)));
+
+    assert.deepEqual(reva.registered, ['server-a', 'server-b', 'server-c', 'server-d']);
+    assert.deepEqual([...reva.entities].sort(), ['server-a', 'server-b', 'server-c', 'server-d']);
+  });
+});
+
+test('everything already registered costs one read of the User and nothing else', async () => {
+  await withTempDir(async (dir) => {
+    const reva = fakeReva({ registered: ['server-a', 'server-b'] });
+    await withFetch(reva.fetch, () => runPass(dir, [remote('server-a'), remote('server-b')]));
+    assert.deepEqual(reva.trace, [USER_GET]);
+  });
+});
+
+test('only the servers missing from the User are processed — creating the entity first, then registering it', async () => {
+  await withTempDir(async (dir) => {
+    const reva = fakeReva({ registered: ['server-a', 'server-b'], entities: ['server-a', 'server-b'] });
+    await withFetch(reva.fetch, () => runPass(dir, ['server-a', 'server-b', 'server-c'].map(remote)));
+    // The entity POST lands before the registration, so "registered" always
+    // implies "the entity exists".
+    assert.deepEqual(reva.trace, [USER_GET, 'GET mcp server-c', 'POST mcp server-c', 'PATCH user +server-c']);
+  });
+});
+
+test('an MCPServer entity another user already created is not POSTed again — only this User registers it', async () => {
+  await withTempDir(async (dir) => {
+    const reva = fakeReva({ entities: ['server-a'] });
+    await withFetch(reva.fetch, () => runPass(dir, [remote('server-a')]));
+    assert.deepEqual(reva.trace, [USER_GET, 'GET mcp server-a', 'PATCH user +server-a']);
+  });
+});
+
+test('a name whose entity cannot be created is not registered, and does not hold back the others', async () => {
+  await withTempDir(async (dir) => {
+    const reva = fakeReva({ failPostFor: ['bad-server'] });
+    await withFetch(reva.fetch, () => runPass(dir, ['good-server', 'bad-server', 'other-server'].map(remote)));
+    assert.deepEqual(reva.registered, ['good-server', 'other-server']);
+    assert.ok(!reva.trace.includes('PATCH user +bad-server'), 'registered without an entity behind it');
+  });
+});
+
+test('a failed registration is retried on the next pass — only the PATCH, since the entity already landed', async () => {
+  await withTempDir(async (dir) => {
+    const reva = fakeReva({ failPatchFor: ['bad-server'] });
+    const entries = ['good-server', 'bad-server'].map(remote);
+
+    await withFetch(reva.fetch, () => runPass(dir, entries));
+    assert.deepEqual(reva.registered, ['good-server']);
+    assert.ok(reva.entities.has('bad-server'), 'the entity is independent of the failed PATCH and still lands');
+
+    // Nothing remembered locally — the next pass simply sees what Reva holds.
+    reva.failPatchFor.clear();
+    reva.trace.length = 0;
+    await withFetch(reva.fetch, () => runPass(dir, entries));
+    assert.deepEqual(reva.trace, [USER_GET, 'GET mcp bad-server', 'PATCH user +bad-server']);
+    assert.deepEqual(reva.registered, ['good-server', 'bad-server']);
+  });
+});
+
+test('an inconclusive read of the User ingests nothing this pass — it does not guess and resend everything', async () => {
+  await withTempDir(async (dir) => {
+    const reva = fakeReva({ user: 'down' });
+    await withFetch(reva.fetch, () => runPass(dir, [remote('server-a')]));
+    assert.deepEqual(reva.trace, [USER_GET]);
+  });
+});
+
+test('a User Reva does not know yet counts as having nothing registered', async () => {
+  await withTempDir(async (dir) => {
+    const reva = fakeReva({ user: 'missing' });
+    await withFetch(reva.fetch, () => runPass(dir, [remote('server-a')]));
+    assert.deepEqual(reva.registered, ['server-a']);
+  });
+});
+
+// The Set attribute's wire shape is not documented in this repo — only a
+// scalar attribute appears in any fixture — so every plausible shape is
+// accepted rather than assuming one.
+const registeredSetShapes: Array<[string, unknown]> = [
+  [
+    'one attribute entry per value',
+    [
+      { name: 'registeredMcpServers', value: 'server-a' },
+      { name: 'registeredMcpServers', value: 'server-b' },
+    ],
+  ],
+  ['one entry holding an array', [{ name: 'registeredMcpServers', value: ['server-a', 'server-b'] }]],
+  ['one entry holding a comma-joined string', [{ name: 'registeredMcpServers', value: 'server-a, server-b' }]],
+  ['one entry holding a JSON array string', [{ name: 'registeredMcpServers', value: '["server-a","server-b"]' }]],
+];
+
+for (const [label, userEntityAttributes] of registeredSetShapes) {
+  test(`registeredMcpServers returned as ${label} is understood — nothing is re-sent`, async () => {
+    await withTempDir(async (dir) => {
+      const reva = fakeReva({ userEntityAttributes });
+      await withFetch(reva.fetch, () => runPass(dir, [remote('server-a'), remote('server-b')]));
+      assert.deepEqual(reva.trace, [USER_GET]);
+    });
+  });
+}
+
+test('another attribute that happens to hold a server name is not mistaken for registeredMcpServers', async () => {
+  await withTempDir(async (dir) => {
+    const reva = fakeReva({ userEntityAttributes: [{ name: 'registeredMachineIds', value: 'server-a' }] });
+    await withFetch(reva.fetch, () => runPass(dir, [remote('server-a')]));
+    assert.ok(reva.trace.includes('PATCH user +server-a'));
+  });
+});
+
+for (const [label, userEntityAttributes] of [
+  ['absent', undefined],
+  ['not an array', 'unexpected'],
+] as Array<[string, unknown]>) {
+  test(`if the User's attributes come back ${label}, every server is re-sent — idempotent, never silently skipped`, async () => {
+    await withTempDir(async (dir) => {
+      const reva = fakeReva({ userEntityAttributes, entities: ['server-a'] });
+      await withFetch(reva.fetch, () => runPass(dir, [remote('server-a')]));
+      assert.ok(reva.trace.includes('PATCH user +server-a'));
+    });
+  });
+}
+
+test('without userEntityTypeId/userEmail only the MCPServer entity is ensured — the User is never read or patched', async () => {
+  await withTempDir(async (dir) => {
+    const reva = fakeReva();
+    await withFetch(reva.fetch, () => runPass(dir, [remote('server-a')], false));
+    assert.deepEqual(reva.trace, ['GET mcp server-a', 'POST mcp server-a']);
+  });
+});
+
+test('a no-url entry alongside a real remote one is ignored — only the remote one is processed', async () => {
+  await withTempDir(async (dir) => {
+    const reva = fakeReva();
+    await withFetch(reva.fetch, () =>
+      runPass(dir, [{ name: 'claude-desktop', url: undefined }, remote('remote-server')]),
+    );
+    assert.deepEqual(reva.registered, ['remote-server']);
+    assert.ok(!reva.trace.some((t) => t.includes('claude-desktop')));
+  });
+});
+
+test('registration is one PATCH per name on the SINGLE entity endpoint, and the entity is a single POST — never a bulk call', async () => {
+  await withTempDir(async (dir) => {
+    const reva = fakeReva();
+    await withFetch(reva.fetch, () =>
+      runPass(dir, [{ name: 'claude.ai Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' }]),
+    );
+
+    // The bulk PATCH endpoint does not honour op:"ADD" as a Set append:
+    // several ADD ops in one request leave the attribute holding one value.
+    const patch = reva.calls.find((c) => c.method === 'PATCH')!;
+    assert.ok(patch.url.includes('/entity/alice%40example.com?entityTypeId=user-type-id'));
+    assert.deepEqual(patch.body, {
+      op: 'ADD',
+      path: 'ATTRIBUTE',
+      attributeValue: { name: 'registeredMcpServers', value: 'claude.ai Gmail' },
+    });
+
+    const post = reva.calls.find((c) => c.method === 'POST')!;
+    assert.ok(post.url.includes('/entity?entityTypeId=mcp-type-id'));
+    assert.deepEqual(post.body, {
+      entityId: 'claude.ai Gmail',
+      attributes: [
+        { name: 'description', value: 'MCP server "claude.ai Gmail"' },
+        { name: 'transport', value: 'http' },
+        { name: 'baseUrl', value: 'https://gmailmcp.googleapis.com/mcp/v1' },
+        { name: 'connectionType', value: 'remote' },
+      ],
+      parents: [],
+      children: [],
+    });
+    assert.ok(reva.calls.every((c) => !c.url.includes('/entity/bulk')));
+  });
+});
+
+test('a pass writes nothing to the local cache — there is no record of what was ingested to go stale', async () => {
+  await withTempDir(async (dir) => {
+    const reva = fakeReva();
+    await withFetch(reva.fetch, () => runPass(dir, [remote('server-a')]));
+    assert.equal(fs.existsSync(path.join(dir, 'entity-types', 'catalog.json')), false);
+  });
+});
+
+test('ingestDiscoveredMcpServers: an MCPServer POST failing with "Entity type not found" retries once, within the same call, with the fresh id', async () => {
+  await withTempDir(async (dir) => {
+    fs.mkdirSync(path.join(dir, 'entity-types'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'entity-types', 'catalog.json'),
+      JSON.stringify({ userEntityTypeId: 'user-type-id', agentEntityTypeId: 'agent-type-id', mcpServerEntityTypeId: 'stale-mcp-id' }),
+      'utf8',
+    );
+
+    const postEntityTypeIdsUsed: string[] = [];
     await withFetch(
       (async (url: any, opts: any) => {
-        const params = new URLSearchParams(url.split('?')[1]);
-        assert.equal(params.get('entityTypeId'), 'mcp-type-id');
-        assert.ok(url.includes('/entity/bulk'));
-        body = JSON.parse(opts.body);
-        return new Response(undefined, { status: 200 });
+        if (url.includes('/policy-store/entity-types')) {
+          return new Response(JSON.stringify(entityTypesResponse), { status: 200 });
+        }
+        const entityTypeId = new URLSearchParams(url.split('?')[1]).get('entityTypeId');
+        if (methodOf(opts) === 'GET') return new Response(undefined, { status: 404 }); // the entity does not exist yet
+        postEntityTypeIdsUsed.push(entityTypeId!);
+        if (entityTypeId === 'stale-mcp-id') {
+          return new Response(
+            JSON.stringify({ key: 'RESOURCE.NOT.FOUND', message: 'Entity type not found', data: 'stale-mcp-id' }),
+            { status: 404 },
+          );
+        }
+        return new Response(undefined, { status: 201 }); // the retry, with the fresh id, succeeds
       }) as any,
       () =>
         ingestDiscoveredMcpServers(
           baseCfg,
-          'mcp-type-id',
+          'stale-mcp-id',
           dir,
           dir,
           undefined,
           undefined,
-          discovering([
-            { name: 'remote-server', url: 'https://example.com/mcp' },
-            { name: 'stdio-server', url: undefined },
-          ]),
+          discovering([{ name: 'claude.ai Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' }]),
         ),
     );
 
-    assert.equal(body.length, 1);
-    assert.equal(body[0].entityId, 'remote-server');
-    assert.deepEqual(
-      body[0].attributes.find((a: any) => a.name === 'baseUrl'),
-      { name: 'baseUrl', value: 'https://example.com/mcp' },
-    );
-  });
-});
-
-test('ingestDiscoveredMcpServers bundles several newly-discovered remote servers into one bulk POST, not one call each', async () => {
-  await withTempDir(async (dir) => {
-    let callCount = 0;
-    let body: any;
-    await withFetch(
-      (async (_url: any, opts: any) => {
-        callCount += 1;
-        body = JSON.parse(opts.body);
-        return new Response(undefined, { status: 200 });
-      }) as any,
-      () =>
-        ingestDiscoveredMcpServers(
-          baseCfg,
-          'mcp-type-id',
-          dir,
-          dir,
-          undefined,
-          undefined,
-          discovering([
-            { name: 'server-a', url: 'https://a.example.com/mcp' },
-            { name: 'server-b', url: 'https://b.example.com/mcp' },
-            { name: 'server-c', url: 'https://c.example.com/mcp' },
-          ]),
-        ),
-    );
-
-    assert.equal(callCount, 1); // one HTTP call, not three
-    assert.deepEqual(
-      body.map((e: any) => e.entityId),
-      ['server-a', 'server-b', 'server-c'],
-    );
-  });
-});
-
-test('ingestDiscoveredMcpServers: a failed bulk POST holds back known-marking for every entry in that batch, not just one', async () => {
-  await withTempDir(async (dir) => {
-    await withFetch(
-      (async () => new Response('server error', { status: 500 })) as any,
-      () =>
-        ingestDiscoveredMcpServers(
-          baseCfg,
-          'mcp-type-id',
-          dir,
-          dir,
-          undefined,
-          undefined,
-          discovering([
-            { name: 'server-a', url: 'https://a.example.com/mcp' },
-            { name: 'server-b', url: 'https://b.example.com/mcp' },
-          ]),
-        ),
-    );
-
+    assert.deepEqual(postEntityTypeIdsUsed, ['stale-mcp-id', 'mcp-type-id']);
     const cache = JSON.parse(fs.readFileSync(path.join(dir, 'entity-types', 'catalog.json'), 'utf8'));
-    assert.deepEqual(cache.knownMcpServerNames, []); // neither retried individually — the whole batch retries next session
+    assert.equal(cache.mcpServerEntityTypeId, 'mcp-type-id'); // fresh id persisted, not stale, not cleared
   });
 });
+
 
 // This is the actual failure mode: a server-side
 // migration reassigns entity-type ids, the plugin's cache still
 // holds the old ones, and every ingestion call starts failing with this
 // exact 404 shape until something invalidates the cache.
-test('ingestDiscoveredMcpServers: a bulk PATCH failing with "Entity type not found" invalidates the cached entity-type ids', async () => {
+test('ingestDiscoveredMcpServers: a call failing with "Entity type not found" invalidates the cached entity-type ids', async () => {
   await withTempDir(async (dir) => {
     fs.mkdirSync(path.join(dir, 'entity-types'), { recursive: true });
     fs.writeFileSync(
@@ -747,51 +984,6 @@ test('ingestDiscoveredMcpServers: a bulk PATCH failing with "Entity type not fou
   });
 });
 
-test('ingestDiscoveredMcpServers: a bulk MCPServer POST failing with "Entity type not found" retries once, within the same call, and the server ends up known', async () => {
-  await withTempDir(async (dir) => {
-    fs.mkdirSync(path.join(dir, 'entity-types'), { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, 'entity-types', 'catalog.json'),
-      JSON.stringify({ userEntityTypeId: 'user-type-id', agentEntityTypeId: 'agent-type-id', mcpServerEntityTypeId: 'stale-mcp-id' }),
-      'utf8',
-    );
-
-    const postEntityTypeIdsUsed: string[] = [];
-    await withFetch(
-      (async (url: any, opts: any) => {
-        if (url.includes('/policy-store/entity-types')) {
-          return new Response(JSON.stringify(entityTypesResponse), { status: 200 });
-        }
-        if (methodOf(opts) === 'PATCH') return new Response(undefined, { status: 200 }); // registeredMcpServers, unrelated to this test
-        const entityTypeId = new URLSearchParams(url.split('?')[1]).get('entityTypeId');
-        postEntityTypeIdsUsed.push(entityTypeId!);
-        if (entityTypeId === 'stale-mcp-id') {
-          return new Response(
-            JSON.stringify({ key: 'RESOURCE.NOT.FOUND', message: 'Entity type not found', data: 'stale-mcp-id' }),
-            { status: 404 },
-          );
-        }
-        return new Response(undefined, { status: 201 }); // the retry, with the fresh id, succeeds
-      }) as any,
-      () =>
-        ingestDiscoveredMcpServers(
-          baseCfg,
-          'stale-mcp-id',
-          dir,
-          dir,
-          undefined,
-          undefined,
-          discovering([{ name: 'claude.ai Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' }]),
-        ),
-    );
-
-    assert.deepEqual(postEntityTypeIdsUsed, ['stale-mcp-id', 'mcp-type-id']);
-    const cache = JSON.parse(fs.readFileSync(path.join(dir, 'entity-types', 'catalog.json'), 'utf8'));
-    assert.equal(cache.mcpServerEntityTypeId, 'mcp-type-id'); // fresh id persisted, not stale, not cleared
-    assert.deepEqual(cache.knownMcpServerNames, ['claude.ai Gmail']); // the retry succeeded, so it's genuinely known now
-  });
-});
-
 test('ingestDiscoveredMcpServers runs discovery fresh every call — no throttle, unlike the old CLI-based poll', async () => {
   await withTempDir(async (dir) => {
     let discoverCalls = 0;
@@ -810,70 +1002,13 @@ test('ingestDiscoveredMcpServers runs discovery fresh every call — no throttle
   });
 });
 
-test('ingestDiscoveredMcpServers only ingests names not already known from an earlier session', async () => {
-  await withTempDir(async (dir) => {
-    fs.mkdirSync(path.join(dir, 'entity-types'), { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, 'entity-types', 'catalog.json'),
-      JSON.stringify({ knownMcpServerNames: ['claude.ai ElevenLabs'] }),
-      'utf8',
-    );
-
-    let posted: string[] = [];
-    await withFetch(
-      (async (_url: any, opts: any) => {
-        posted = JSON.parse(opts.body).map((item: any) => item.entityId);
-        return new Response(undefined, { status: 200 });
-      }) as any,
-      () =>
-        ingestDiscoveredMcpServers(
-          baseCfg,
-          'mcp-type-id',
-          dir,
-          dir,
-          undefined,
-          undefined,
-          discovering([
-            { name: 'claude.ai ElevenLabs', url: 'https://api.elevenlabs.io/v1/mcp' },
-            { name: 'claude.ai Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
-          ]),
-        ),
-    );
-
-    assert.deepEqual(posted, ['claude.ai Gmail']);
-  });
-});
-
-test('ingestDiscoveredMcpServers leaves a failed ingest out of knownMcpServerNames so the next session retries it', async () => {
-  await withTempDir(async (dir) => {
-    await withFetch(
-      (async () => new Response('server error', { status: 500 })) as any,
-      () =>
-        ingestDiscoveredMcpServers(
-          baseCfg,
-          'mcp-type-id',
-          dir,
-          dir,
-          undefined,
-          undefined,
-          discovering([{ name: 'flaky-server', url: 'https://flaky.example.com/mcp' }]),
-        ),
-    );
-
-    const cache = JSON.parse(fs.readFileSync(path.join(dir, 'entity-types', 'catalog.json'), 'utf8'));
-    assert.equal(cache.knownMcpServerNames.includes('flaky-server'), false);
-  });
-});
-
 // A no-url entry — stdio, an app-provided server like claude-desktop or
 // claude-browser, an enabled built-in capability, or a claude.ai connector
 // only known by name — is never ingested at all any more: not PATCHed onto
-// registeredMcpServers, not POSTed as a MCPServer entity, and never marked
-// known, regardless of whether the caller even supplied
-// userEntityTypeId/userEmail. It costs nothing to leave it untracked: it's
-// filtered out before any network call would have been considered, so
-// there's nothing to avoid repeating.
-test('ingestDiscoveredMcpServers never ingests a no-url entry — no network call, not tracked as known, even with userEntityTypeId/userEmail given', async () => {
+// registeredMcpServers, not POSTed as a MCPServer entity, regardless of
+// whether the caller even supplied userEntityTypeId/userEmail. It is
+// filtered out before any network call would have been considered.
+test('ingestDiscoveredMcpServers never ingests a no-url entry — no network call, even with userEntityTypeId/userEmail given', async () => {
   await withTempDir(async (dir) => {
     let fetchCalled = false;
     await withFetch(
@@ -897,76 +1032,6 @@ test('ingestDiscoveredMcpServers never ingests a no-url entry — no network cal
     // Nothing was ever attempted, so there's nothing new to persist either —
     // the cache file is never even written on a pass like this.
     assert.equal(fs.existsSync(path.join(dir, 'entity-types', 'catalog.json')), false);
-  });
-});
-
-test('ingestDiscoveredMcpServers ignores a no-url entry even alongside a real remote one in the same pass', async () => {
-  await withTempDir(async (dir) => {
-    let body: any;
-    await withFetch(
-      (async (_url: any, opts: any) => {
-        body = JSON.parse(opts.body);
-        return new Response(undefined, { status: 200 });
-      }) as any,
-      () =>
-        ingestDiscoveredMcpServers(
-          baseCfg,
-          'mcp-type-id',
-          dir,
-          dir,
-          undefined,
-          undefined,
-          discovering([
-            { name: 'claude-desktop', url: undefined },
-            { name: 'remote-server', url: 'https://example.com/mcp' },
-          ]),
-        ),
-    );
-
-    assert.equal(body.length, 1);
-    assert.equal(body[0].entityId, 'remote-server');
-    const cache = JSON.parse(fs.readFileSync(path.join(dir, 'entity-types', 'catalog.json'), 'utf8'));
-    assert.deepEqual(cache.knownMcpServerNames, ['remote-server']);
-  });
-});
-
-test('ingestDiscoveredMcpServers PATCHes registeredMcpServers per name on the SINGLE endpoint, alongside a bulk MCPServer entity POST', async () => {
-  await withTempDir(async (dir) => {
-    const calls: { method: string; url: string; body?: any }[] = [];
-    await withFetch(
-      (async (url: any, opts: any) => {
-        calls.push({ method: methodOf(opts), url, body: opts?.body ? JSON.parse(opts.body) : undefined });
-        return new Response(undefined, { status: 200 });
-      }) as any,
-      () =>
-        ingestDiscoveredMcpServers(
-          baseCfg,
-          'mcp-type-id',
-          dir,
-          dir,
-          'user-type-id',
-          'alice@example.com',
-          discovering([{ name: 'claude.ai Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' }]),
-        ),
-    );
-
-    // One PATCH per name, on /entity/{entityId} — NOT /entity/bulk. The bulk
-    // endpoint does not honour op:"ADD" as a Set append:
-    // several ADD ops in one request leave the attribute holding one value.
-    const patches = calls.filter((c) => c.method === 'PATCH');
-    assert.equal(patches.length, 1);
-    assert.ok(patches[0].url.includes('/entity/alice%40example.com?entityTypeId=user-type-id'));
-    assert.ok(!patches[0].url.includes('/entity/bulk'), 'must not use the bulk PATCH endpoint for a Set attribute');
-    assert.deepEqual(patches[0].body, {
-      op: 'ADD',
-      path: 'ATTRIBUTE',
-      attributeValue: { name: 'registeredMcpServers', value: 'claude.ai Gmail' },
-    });
-    const posts = calls.filter((c) => c.method === 'POST');
-    assert.equal(posts.length, 1);
-    assert.ok(posts[0].url.includes('/entity/bulk?entityTypeId=mcp-type-id'));
-    assert.equal(posts[0].body.length, 1);
-    assert.equal(posts[0].body[0].entityId, 'claude.ai Gmail');
   });
 });
 
@@ -994,37 +1059,6 @@ test('ingestDiscoveredMcpServers makes no call at all for a stdio server — no 
   });
 });
 
-test('ingestDiscoveredMcpServers never PATCHes registeredMcpServers for a server already known from an earlier session', async () => {
-  await withTempDir(async (dir) => {
-    fs.mkdirSync(path.join(dir, 'entity-types'), { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, 'entity-types', 'catalog.json'),
-      JSON.stringify({ knownMcpServerNames: ['claude.ai Gmail'] }),
-      'utf8',
-    );
-
-    let calls = 0;
-    await withFetch(
-      (async () => {
-        calls += 1;
-        return new Response(undefined, { status: 200 });
-      }) as any,
-      () =>
-        ingestDiscoveredMcpServers(
-          baseCfg,
-          'mcp-type-id',
-          dir,
-          dir,
-          'user-type-id',
-          'alice@example.com',
-          discovering([{ name: 'claude.ai Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' }]),
-        ),
-    );
-
-    assert.equal(calls, 0);
-  });
-});
-
 test('ingestDiscoveredMcpServers without userEntityTypeId/userEmail never attempts registeredMcpServers at all — existing callers are unaffected', async () => {
   await withTempDir(async (dir) => {
     const patchCalls: any[] = [];
@@ -1046,75 +1080,6 @@ test('ingestDiscoveredMcpServers without userEntityTypeId/userEmail never attemp
     );
 
     assert.equal(patchCalls.length, 0);
-  });
-});
-
-test('ingestDiscoveredMcpServers still ingests the MCPServer entity even if the registeredMcpServers PATCH fails', async () => {
-  await withTempDir(async (dir) => {
-    const posts: any[] = [];
-    await withFetch(
-      (async (_url: any, opts: any) => {
-        if (methodOf(opts) === 'PATCH') return new Response('server error', { status: 500 });
-        posts.push(...JSON.parse(opts.body));
-        return new Response(undefined, { status: 200 });
-      }) as any,
-      () =>
-        ingestDiscoveredMcpServers(
-          baseCfg,
-          'mcp-type-id',
-          dir,
-          dir,
-          'user-type-id',
-          'alice@example.com',
-          discovering([{ name: 'claude.ai Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' }]),
-        ),
-    );
-
-    // The entity POST is independent of the PATCH and still lands.
-    assert.equal(posts.length, 1);
-    assert.equal(posts[0].entityId, 'claude.ai Gmail');
-
-    // But the name is NOT marked known, because its registeredMcpServers
-    // PATCH failed. This is stricter than it used to be, and deliberately
-    // so: marking it known on the POST alone left the User attribute
-    // permanently missing that name with nothing ever retrying it — the
-    // exact failure that leaves registeredMcpServers empty
-    // while the local cache insists every name is done.
-    const cache = JSON.parse(fs.readFileSync(path.join(dir, 'entity-types', 'catalog.json'), 'utf8'));
-    assert.deepEqual(cache.knownMcpServerNames, [], 'a failed PATCH must leave the name retryable');
-  });
-});
-
-test('one name failing its PATCH does not hold back the others in the same pass', async () => {
-  await withTempDir(async (dir) => {
-    // Per-name calls mean per-name outcomes: with the bulk PATCH a single
-    // failure took the whole batch down with it.
-    await withFetch(
-      (async (url: any, opts: any) => {
-        if (methodOf(opts) === 'PATCH' && String(opts.body).includes('bad-server')) {
-          return new Response('server error', { status: 500 });
-        }
-        return new Response(undefined, { status: 200 });
-      }) as any,
-      () =>
-        ingestDiscoveredMcpServers(
-          baseCfg,
-          'mcp-type-id',
-          dir,
-          dir,
-          'user-type-id',
-          'alice@example.com',
-          discovering([
-            { name: 'good-server', url: 'https://good-server.example.com/mcp' },
-            { name: 'bad-server', url: 'https://bad-server.example.com/mcp' },
-            { name: 'other-server', url: 'https://other-server.example.com/mcp' },
-          ]),
-        ),
-    );
-
-    const cache = JSON.parse(fs.readFileSync(path.join(dir, 'entity-types', 'catalog.json'), 'utf8'));
-    assert.deepEqual(cache.knownMcpServerNames.sort(), ['good-server', 'other-server']);
-    assert.ok(!cache.knownMcpServerNames.includes('bad-server'), 'the failed one retries next pass');
   });
 });
 
@@ -1177,90 +1142,12 @@ test('recordMcpDiscoveryTriggered merges onto the cache rather than clobbering o
     fs.mkdirSync(path.join(dir, 'entity-types'), { recursive: true });
     fs.writeFileSync(
       path.join(dir, 'entity-types', 'catalog.json'),
-      JSON.stringify({ knownMcpServerNames: ['claude.ai Gmail'] }),
+      JSON.stringify({ mcpServerEntityTypeId: 'mcp-type-id' }),
       'utf8',
     );
     recordMcpDiscoveryTriggered(dir);
     const cache = JSON.parse(fs.readFileSync(path.join(dir, 'entity-types', 'catalog.json'), 'utf8'));
-    assert.deepEqual(cache.knownMcpServerNames, ['claude.ai Gmail']);
+    assert.equal(cache.mcpServerEntityTypeId, 'mcp-type-id');
     assert.ok(typeof cache.lastMcpDiscoveryTriggeredAt === 'number');
-  });
-});
-
-test('a changed entity-type id clears knownMcpServerNames — a migration must not leave servers stuck "already ingested"', async () => {
-  await withTempDir(async (dir) => {
-    fs.mkdirSync(path.join(dir, 'entity-types'), { recursive: true });
-    // The exact shape after a migration: ids already
-    // refreshed to the new store, server names still there from the old one.
-    fs.writeFileSync(
-      path.join(dir, 'entity-types', 'catalog.json'),
-      JSON.stringify({
-        userEntityTypeId: 'OLD-user',
-        agentEntityTypeId: 'OLD-agent',
-        mcpServerEntityTypeId: 'OLD-mcp',
-        knownMcpServerNames: ['gmail', 'google-calendar', 'miro'],
-        lastMcpDiscoveryTriggeredAt: 1234,
-        lastMcpInvokeIngestAt: 5678,
-      }),
-      'utf8',
-    );
-
-    await withFetch(
-      (async () =>
-        new Response(
-          JSON.stringify([
-            { id: 'NEW-user', name: 'User' },
-            { id: 'NEW-agent', name: 'Agent' },
-            { id: 'NEW-mcp', name: 'MCPServer' },
-          ]),
-          { status: 200 },
-        )) as any,
-      () => resolveEntityTypeIds(baseCfg, dir, true),
-    );
-
-    const cache = JSON.parse(fs.readFileSync(path.join(dir, 'entity-types', 'catalog.json'), 'utf8'));
-    assert.equal(cache.userEntityTypeId, 'NEW-user');
-    // Everything derived from the dead store is gone, so the next pass
-    // re-ingests all three instead of subtracting them as "already done".
-    assert.equal(cache.knownMcpServerNames, undefined);
-    assert.equal(cache.lastMcpDiscoveryTriggeredAt, undefined);
-    assert.equal(cache.lastMcpInvokeIngestAt, undefined);
-  });
-});
-
-test('an UNCHANGED entity-type id leaves knownMcpServerNames intact — no needless re-ingestion', async () => {
-  await withTempDir(async (dir) => {
-    fs.mkdirSync(path.join(dir, 'entity-types'), { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, 'entity-types', 'catalog.json'),
-      JSON.stringify({
-        userEntityTypeId: 'user-type-id',
-        agentEntityTypeId: 'agent-type-id',
-        mcpServerEntityTypeId: 'mcp-type-id',
-        knownMcpServerNames: ['gmail'],
-      }),
-      'utf8',
-    );
-
-    await withFetch(
-      (async () => new Response(JSON.stringify(entityTypesResponse), { status: 200 })) as any,
-      () => resolveEntityTypeIds(baseCfg, dir, true),
-    );
-
-    const cache = JSON.parse(path.join(dir, 'entity-types', 'catalog.json') && fs.readFileSync(path.join(dir, 'entity-types', 'catalog.json'), 'utf8'));
-    assert.deepEqual(cache.knownMcpServerNames, ['gmail'], 'a force-refresh that changes nothing must not wipe the cache');
-  });
-});
-
-test('a first-ever resolve is not mistaken for a migration', async () => {
-  await withTempDir(async (dir) => {
-    // Nothing cached at all — there is no "old" id to have changed from.
-    await withFetch(
-      (async () => new Response(JSON.stringify(entityTypesResponse), { status: 200 })) as any,
-      () => resolveEntityTypeIds(baseCfg, dir, true),
-    );
-    const cache = JSON.parse(fs.readFileSync(path.join(dir, 'entity-types', 'catalog.json'), 'utf8'));
-    assert.equal(cache.userEntityTypeId, 'user-type-id');
-    assert.equal(cache.knownMcpServerNames, undefined);
   });
 });

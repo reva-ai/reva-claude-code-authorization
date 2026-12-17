@@ -5,13 +5,48 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] — 2026-12-15
+
+### Fixed
+
+- **MCP servers added before a new auth token was configured are ingested again.** The plugin
+  kept a local list of servers it had already ingested, and skipped anything on it. That list
+  was never tied to the token or store it was built under, so after a token change it kept
+  vouching for servers the new store had never received. Only servers added since then reached
+  Reva. The same list could also stay wrong after a store migration or reset.
+
+### Changed
+
+- **MCP server ingestion no longer keeps a local record of what it ingested.** Each pass reads
+  the User's `registeredMcpServers` from Reva and ingests only the servers missing from it, so
+  Reva is the source of truth and a token change, new store, reset or migration heals on the
+  next pass. Per missing server, the `MCPServer` entity is now created first (checked with a
+  GET, then a single POST) and only then added to `registeredMcpServers`, so a registered
+  server always has an entity. This replaces the single bulk `MCPServer` POST. A steady-state
+  pass costs one GET of the User.
+- The invoke-time trigger now asks whether a discovery pass has already recorded the server
+  (`mcp-server-identity.json`) rather than whether it was ingested.
+- A stale `knownMcpServerNames` entry in an existing `entity-types/catalog.json` is ignored.
+
+## [2.1.0] — 2026-11-26
+
+### Changed
+
+- **A non-empty `context.obligations[]` now makes a request ask.** A 200 response that carries
+  obligations gets the same *ask* treatment as `guardrails.outcome: conditional_allow`, with the
+  first obligation's `ask_details` as the reason. The older `conditional_allow` signal still works.
+- **The plugin version gate has a lower bound only.** A plugin at or above Reva's minimum supported
+  version is supported, even when it is newer than the `currentVersion` Reva reports; `currentVersion`
+  is informational. Reva's own check has to drop its upper bound too; until it does, Reva still
+  rejects a plugin newer than its `currentVersion`.
+
 ## [2.0.0] — 2026-11-10
 
 ### Changed
 
 - **Breaking: all three Reva routes moved under `/pdp/ai/access/ai/`.** Evaluation requests go
-  to `/pdp/ai/access/v1/ai/evaluation` (was `/pdp/v2/ai/evaluation`), the trace summarize call to
-  `/pdp/ai/access/v1/ai/trace/summarize`, and the plugin version check to
+  to `/pdp/ai/access/ai/evaluation` (was `/pdp/v2/ai/evaluation`), the trace summarize call to
+  `/pdp/ai/access/ai/trace/summarize`, and the plugin version check to
   `/pdp/ai/access/ai/plugin/version`. The Reva host must serve the new routes; if it does not,
   Reva answers 404 and the plugin blocks every action, as it does for any Reva error.
 - **Hops and conversation history are no longer sent or kept.** A request carries no
@@ -25,7 +60,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **A `Stop` hook closes each turn's trace.** When Claude finishes a reply it calls
-  `/pdp/ai/access/v1/ai/trace/summarize` with the trace id, the thread id and the reply's text (capped at
+  `/pdp/ai/access/ai/trace/summarize` with the trace id, the thread id and the reply's text (capped at
   16 KiB), so Reva can write the trace summary. It is best-effort and never blocks Claude. A
   summarize request carries only the API token, not the user-scope verification header.
 - **A plugin version gate.** Each request carries the plugin's protocol version

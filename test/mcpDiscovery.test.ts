@@ -335,7 +335,7 @@ test('source 6: discovers claude.ai connectors from the desktop app\'s remoteMcp
     const sessionsDir = path.join(dir, 'sessions');
     writeDesktopSession(sessionsDir, [
       { uuid: '909251a2-69a2-46d6-913c-98346626cc26', name: 'Google Calendar', url: 'https://calendarmcp.googleapis.com/mcp/v1' },
-      { uuid: 'd521f7ee-ac86-4efe-a02a-2f155cd06858', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
+      { uuid: '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
     ]);
 
     await withClaudeJson(
@@ -352,7 +352,7 @@ test('source 6: discovers claude.ai connectors from the desktop app\'s remoteMcp
             name: 'gmail',
             displayName: 'Gmail',
             url: 'https://gmailmcp.googleapis.com/mcp/v1',
-            uuid: 'd521f7ee-ac86-4efe-a02a-2f155cd06858',
+            uuid: '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0',
           },
         ]);
       },
@@ -371,7 +371,7 @@ test('source 6 wins over claudeAiMcpEverConnected for the same connector — the
     writeJson(claudeJson, { claudeAiMcpEverConnected: ['claude.ai Gmail'] });
     const sessionsDir = path.join(dir, 'sessions');
     writeDesktopSession(sessionsDir, [
-      { uuid: 'd521f7ee-ac86-4efe-a02a-2f155cd06858', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
+      { uuid: '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
     ]);
 
     await withClaudeJson(
@@ -383,7 +383,7 @@ test('source 6 wins over claudeAiMcpEverConnected for the same connector — the
         // Would be undefined if source 4 had won — that regression is the
         // whole reason the source order is deliberate.
         assert.equal(result[0].url, 'https://gmailmcp.googleapis.com/mcp/v1');
-        assert.equal(result[0].uuid, 'd521f7ee-ac86-4efe-a02a-2f155cd06858');
+        assert.equal(result[0].uuid, '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0');
       },
       sessionsDir,
     );

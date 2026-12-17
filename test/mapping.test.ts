@@ -217,14 +217,14 @@ test('an MCP server resolved to a real url (via the identity cache) has no skipR
 test('a claude.ai connector resolved by uuid, with a cached url, has no skipReason', () => {
   withIdentityCache(
     {
-      'd521f7ee-ac86-4efe-a02a-2f155cd06858': {
+      '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0': {
         slug: 'gmail',
         displayName: 'Gmail',
         url: 'https://gmailmcp.googleapis.com/mcp/v1',
       },
     },
     () => {
-      const m = mapToolToCedar('mcp__d521f7ee-ac86-4efe-a02a-2f155cd06858__search_threads', {}, '/repo');
+      const m = mapToolToCedar('mcp__0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0__search_threads', {}, '/repo');
       assert.equal(m.skipReason, undefined);
     },
   );
@@ -353,14 +353,14 @@ test('a claude.ai connector uuid in the tool name resolves to the slug discovery
   // policy on one can never match the other.
   withIdentityCache(
     {
-      'd521f7ee-ac86-4efe-a02a-2f155cd06858': {
+      '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0': {
         slug: 'gmail',
         displayName: 'Gmail',
         url: 'https://gmailmcp.googleapis.com/mcp/v1',
       },
     },
     () => {
-      const m = mapToolToCedar('mcp__d521f7ee-ac86-4efe-a02a-2f155cd06858__search_threads', {}, '/repo');
+      const m = mapToolToCedar('mcp__0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0__search_threads', {}, '/repo');
       assert.equal(m.resourceId, 'gmail/search_threads');
       assert.deepEqual(m.resourceParents, [{ type: 'MCPServer', id: 'gmail' }]);
       // The readable name shows up in the description, so an audit entry
@@ -410,8 +410,8 @@ test('a corrupt identity cache must not throw — the PreToolUse path fails clos
     withPluginDataDir(dir, () => {
       // A throw here would reach authorize.ts's catch and DENY a legitimate
       // tool call, so this degrading quietly is the actual requirement.
-      const m = mapToolToCedar('mcp__d521f7ee-ac86-4efe-a02a-2f155cd06858__search_threads', {}, '/repo');
-      assert.equal(m.resourceId, 'd521f7ee-ac86-4efe-a02a-2f155cd06858/search_threads');
+      const m = mapToolToCedar('mcp__0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0__search_threads', {}, '/repo');
+      assert.equal(m.resourceId, '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0/search_threads');
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

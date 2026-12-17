@@ -103,22 +103,22 @@ function writeDesktopSession(sessionsDir, connectors, file = 'local_desktop-sess
     strict_1.default.notEqual((0, mcpServerIdentity_1.slugifyMcpServerName)('claude.ai '), '');
 });
 (0, node_test_1.test)('recognizes a connector uuid, and does not mistake an ordinary name for one', () => {
-    strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerUuid)('d521f7ee-ac86-4efe-a02a-2f155cd06858'), true);
-    strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerUuid)('D521F7EE-AC86-4EFE-A02A-2F155CD06858'), true);
+    strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerUuid)('0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0'), true);
+    strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerUuid)('0F1E2D3C-4B5A-4968-8776-A5B4C3D2E1F0'), true);
     strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerUuid)('computer-use'), false);
     strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerUuid)('plugin_context7_context7'), false);
-    strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerUuid)('d521f7ee-ac86-4efe-a02a'), false);
+    strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerUuid)('0f1e2d3c-4b5a-4968-8776'), false);
 });
 (0, node_test_1.test)('reads connectors out of the desktop app session files, newest file winning on a repeat', async () => {
     await withTempDir(async (dir) => {
         const sessionsDir = path.join(dir, 'sessions');
         writeDesktopSession(sessionsDir, [
-            { uuid: 'd521f7ee-ac86-4efe-a02a-2f155cd06858', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
+            { uuid: '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
         ]);
         await withSessionsDir(sessionsDir, () => {
             const connectors = (0, mcpServerIdentity_1.readDesktopConnectors)();
             strict_1.default.deepEqual(connectors, [
-                { uuid: 'd521f7ee-ac86-4efe-a02a-2f155cd06858', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
+                { uuid: '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
             ]);
         });
     });
@@ -220,7 +220,7 @@ function writeDesktopSession(sessionsDir, connectors, file = 'local_desktop-sess
         const sessionsDir = path.join(dir, 'sessions');
         const pluginDataDir = path.join(dir, 'plugin-data');
         writeDesktopSession(sessionsDir, [
-            { uuid: 'd521f7ee-ac86-4efe-a02a-2f155cd06858', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
+            { uuid: '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
         ]);
         await withSessionsDir(sessionsDir, () => (0, mcpServerIdentity_1.refreshMcpServerIdentityCache)(pluginDataDir));
         // Gmail is gone from the session files entirely on the next pass.
@@ -231,7 +231,7 @@ function writeDesktopSession(sessionsDir, connectors, file = 'local_desktop-sess
         // A tool call from a now-disconnected connector must still be
         // attributable — reverting it to a raw uuid would quietly corrupt the
         // audit trail for history that was already recorded under "gmail".
-        strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('d521f7ee-ac86-4efe-a02a-2f155cd06858', pluginDataDir).slug, 'gmail');
+        strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', pluginDataDir).slug, 'gmail');
         strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('8a95076b-b7a6-4bda-ada3-40a16903e98e', pluginDataDir).slug, 'miro');
     });
 });
@@ -243,7 +243,7 @@ function writeDesktopSession(sessionsDir, connectors, file = 'local_desktop-sess
         // This runs on the PreToolUse path, where authorize.ts fails CLOSED —
         // a throw here would deny a legitimate tool call.
         strict_1.default.deepEqual((0, mcpServerIdentity_1.loadMcpServerIdentityCache)(pluginDataDir), {});
-        strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('d521f7ee-ac86-4efe-a02a-2f155cd06858', pluginDataDir).slug, 'd521f7ee-ac86-4efe-a02a-2f155cd06858');
+        strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', pluginDataDir).slug, '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0');
         strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('computer-use', pluginDataDir).slug, 'computer-use');
     });
 });
@@ -251,13 +251,13 @@ function writeDesktopSession(sessionsDir, connectors, file = 'local_desktop-sess
     await withTempDir(async (dir) => {
         const sessionsDir = path.join(dir, 'sessions');
         writeDesktopSession(sessionsDir, [
-            { uuid: 'd521f7ee-ac86-4efe-a02a-2f155cd06858', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
+            { uuid: '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
         ]);
         await withSessionsDir(sessionsDir, () => {
             const map = (0, mcpServerIdentity_1.refreshMcpServerIdentityCache)(undefined);
-            strict_1.default.equal(map['d521f7ee-ac86-4efe-a02a-2f155cd06858'].slug, 'gmail');
+            strict_1.default.equal(map['0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0'].slug, 'gmail');
             // Nothing persisted, so a later resolve falls back rather than lying.
-            strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('d521f7ee-ac86-4efe-a02a-2f155cd06858', undefined).slug, 'd521f7ee-ac86-4efe-a02a-2f155cd06858');
+            strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', undefined).slug, '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0');
         });
     });
 });
@@ -266,14 +266,14 @@ function writeDesktopSession(sessionsDir, connectors, file = 'local_desktop-sess
         const sessionsDir = path.join(dir, 'sessions');
         const pluginDataDir = path.join(dir, 'plugin-data');
         writeDesktopSession(sessionsDir, [
-            { uuid: 'd521f7ee-ac86-4efe-a02a-2f155cd06858', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
+            { uuid: '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
         ]);
         await withSessionsDir(sessionsDir, () => {
             (0, mcpServerIdentity_1.refreshMcpServerIdentityCache)(pluginDataDir);
-            strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('d521f7ee-ac86-4efe-a02a-2f155cd06858', pluginDataDir).slug, 'gmail');
+            strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', pluginDataDir).slug, 'gmail');
             // isMcpServerUuid accepts either case, so an uppercase spelling must
             // not miss the cache and fall through to a raw uppercase id.
-            strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('D521F7EE-AC86-4EFE-A02A-2F155CD06858', pluginDataDir).slug, 'gmail');
+            strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('0F1E2D3C-4B5A-4968-8776-A5B4C3D2E1F0', pluginDataDir).slug, 'gmail');
         });
     });
 });
@@ -284,5 +284,58 @@ function writeDesktopSession(sessionsDir, connectors, file = 'local_desktop-sess
         // splits one unknown server into two.
         strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE', pluginDataDir).slug, (0, mcpServerIdentity_1.resolveMcpServerIdentity)('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', pluginDataDir).slug);
         strict_1.default.equal((0, mcpServerIdentity_1.resolveMcpServerIdentity)('AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE', pluginDataDir).slug, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+    });
+});
+// --- isMcpServerIdentityCached ------------------------------------------------
+// The invoke-time trigger asks "has any discovery pass recorded this server
+// yet" before spawning one. That is a fact about this machine's own discovery,
+// not about what any store holds, so it cannot go stale when the auth token or
+// store changes — unlike the ingested-names list it replaces.
+(0, node_test_1.test)('a server a discovery pass recorded counts as cached — by slug, and a connector by its uuid too', async () => {
+    await withTempDir(async (dir) => {
+        const sessionsDir = path.join(dir, 'sessions');
+        const pluginDataDir = path.join(dir, 'plugin-data');
+        writeDesktopSession(sessionsDir, [
+            { uuid: '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', name: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
+        ]);
+        await withSessionsDir(sessionsDir, () => (0, mcpServerIdentity_1.refreshMcpServerIdentityCache)(pluginDataDir, [
+            { name: 'gmail', displayName: 'Gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' },
+        ]));
+        strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerIdentityCached)('gmail', pluginDataDir), true);
+        strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerIdentityCached)('0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0', pluginDataDir), true);
+    });
+});
+(0, node_test_1.test)('a server no discovery pass has seen is not cached', async () => {
+    await withTempDir(async (dir) => {
+        const pluginDataDir = path.join(dir, 'plugin-data');
+        (0, mcpServerIdentity_1.refreshMcpServerIdentityCache)(pluginDataDir, [{ name: 'gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' }]);
+        strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerIdentityCached)('miro', pluginDataDir), false);
+    });
+});
+(0, node_test_1.test)('an app-provided server with no url counts as cached once a pass has recorded it, so it stops re-triggering passes', async () => {
+    await withTempDir(async (dir) => {
+        const pluginDataDir = path.join(dir, 'plugin-data');
+        (0, mcpServerIdentity_1.refreshMcpServerIdentityCache)(pluginDataDir, [{ name: 'claude-browser', displayName: 'claude-browser', url: undefined }]);
+        strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerIdentityCached)('claude-browser', pluginDataDir), true);
+    });
+});
+(0, node_test_1.test)('names that collide with Object.prototype members are not mistaken for cached servers', async () => {
+    await withTempDir(async (dir) => {
+        const pluginDataDir = path.join(dir, 'plugin-data');
+        (0, mcpServerIdentity_1.refreshMcpServerIdentityCache)(pluginDataDir, [{ name: 'gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1' }]);
+        for (const name of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+            strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerIdentityCached)(name, pluginDataDir), false, name);
+        }
+    });
+});
+(0, node_test_1.test)('no pluginDataDir, or a corrupt cache, answers not-cached instead of throwing', async () => {
+    await withTempDir(async (dir) => {
+        strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerIdentityCached)('gmail', undefined), false);
+        const pluginDataDir = path.join(dir, 'plugin-data');
+        fs.mkdirSync(pluginDataDir, { recursive: true });
+        fs.writeFileSync(path.join(pluginDataDir, 'mcp-server-identity.json'), '{ not valid json', 'utf8');
+        // Runs on the PreToolUse path, which fails CLOSED — a throw would deny a
+        // legitimate tool call.
+        strict_1.default.equal((0, mcpServerIdentity_1.isMcpServerIdentityCached)('gmail', pluginDataDir), false);
     });
 });
